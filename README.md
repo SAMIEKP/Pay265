@@ -160,6 +160,7 @@ cmd/seed/         Repeatable fictional demo data seed command
 internal/ledger/  Ledger schema, migrations, transfer, and check
 internal/registration/ Simulated OTP and name verification
 internal/providers/ Mock Airtel, Mpamba, and bank payment rails
+internal/refunds/  Refund, merchant debt, and held P2P reversal services
 internal/seed/    Fictional users, merchants, and wallets
 docker-compose.yml Postgres and API development services
 Dockerfile        API and seed command container build
@@ -173,7 +174,7 @@ go.mod            Go module definition
 3. Payments endpoint with idempotency for merchant and person-to-person payments (complete).
 4. QR generation, parsing, and CRC validation (complete).
 5. Merchant registry, user registration, and fake verification (complete).
-6. Simulated wallets, settlement, and reconciliation (current).
-7. Refunds, reversals, merchant debt, and disputes.
+6. Simulated wallets, settlement, and reconciliation (complete).
+7. Refunds, reversals, merchant debt, and disputes (refunds/reversals current).
 8. USSD simulator and admin dashboard.
 9. Flutter app screens.
