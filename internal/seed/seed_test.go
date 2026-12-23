@@ -14,9 +14,17 @@ func expectSeedRun(mock sqlmock.Sqlmock, reset bool) {
 			WillReturnResult(sqlmock.NewResult(0, 0))
 	}
 	for _, item := range accounts {
+		var pinHash any
+		if item.typeName == "user" {
+			pinHash = sqlmock.AnyArg()
+		}
 		mock.ExpectExec("INSERT INTO accounts").
-			WithArgs(item.id, item.typeName, item.displayName).
+			WithArgs(item.id, item.typeName, item.displayName, pinHash).
 			WillReturnResult(sqlmock.NewResult(0, 1))
+	}
+	for _, item := range openingBalances {
+		mock.ExpectExec("INSERT INTO transfers").WithArgs(item.transferID, item.fromID, item.toID, item.amount).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec("INSERT INTO ledger_entries").WithArgs(item.transferID, item.fromID, item.toID, item.amount).WillReturnResult(sqlmock.NewResult(0, 2))
 	}
 	for _, item := range users {
 		mock.ExpectExec("INSERT INTO users").

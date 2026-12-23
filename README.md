@@ -113,7 +113,8 @@ API rejects admin access when either is unset. `ADMIN_ACTOR_ID` names the demo
 admin in the audit log. Do not commit these values.
 
 - `GET /api/admin/transactions`, `/api/admin/merchants`, `/api/admin/balances`,
-  `/api/admin/ledger/check`, `/api/admin/disputes`, and `/api/admin/audit`
+  `/api/admin/ledger/check`, `/api/admin/disputes`, `/api/admin/audit`, and
+  `/api/admin/ussd/problems`
 - `PATCH /api/admin/merchants/{code}/status` with `{"status":"active"}` or
   `{"status":"suspended"}`
 - `PATCH /api/admin/disputes/{id}` with a resolved or rejected status and a short
@@ -177,10 +178,23 @@ it does not log or return it. Fictional provider lookup records include
 `+265000000003` / `Fictional Test User` and `+265000000004` /
 `Fictional Review User`.
 
+## USSD simulator
+
+Open `http://localhost:8080/ussd/` to use the web simulator with the fictional
+seed accounts. It provides merchant payments, P2P transfers, balance, recent
+history, problem reports, and a simulated agent response. Merchant and P2P
+payments call `POST /payments` with an idempotency key; failed network attempts
+can retry the same request key. Seeded demo users use PIN `1234`; the database
+stores only a bcrypt hash and locks failed verification after five attempts per
+account/device in a 15-minute window. Read and problem-report actions use
+`/api/ussd`.
+
 ## Layout
 
 ```text
 cmd/api/          HTTP service entry point
+admin/            Static admin dashboard assets
+ussd/             Static web-based USSD simulator assets
 cmd/seed/         Repeatable fictional demo data seed command
 internal/ledger/  Ledger schema, migrations, transfer, and check
 internal/registration/ Simulated OTP and name verification
@@ -201,5 +215,5 @@ go.mod            Go module definition
 5. Merchant registry, user registration, and fake verification (complete).
 6. Simulated wallets, settlement, and reconciliation (complete).
 7. Refunds, reversals, merchant debt, and disputes (refunds/reversals current).
-8. USSD simulator and admin dashboard.
+8. USSD simulator and admin dashboard (current).
 9. Flutter app screens.

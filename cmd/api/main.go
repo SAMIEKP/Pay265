@@ -15,8 +15,11 @@ import (
 	"pay265/internal/ledger"
 	"pay265/internal/merchants"
 	"pay265/internal/payments"
+	"pay265/internal/pins"
 	"pay265/internal/providers"
 	"pay265/internal/registration"
+	"pay265/internal/ussd"
+	ussdpage "pay265/ussd"
 )
 
 func main() {
@@ -63,7 +66,8 @@ func main() {
 		providers.Mpamba: providers.NewMpambaMock(providerOptions),
 		providers.Bank:   providers.NewBankMock(providerOptions),
 	}
-	mux.Handle("POST /payments", payments.NewHandlerWithProviders(db, providerSet))
+	pinService := &pins.Service{DB: db}
+	mux.Handle("POST /payments", payments.NewHandlerWithProvidersAndPIN(db, providerSet, pinService))
 	mux.Handle("POST /merchants", merchants.NewCreateHandler(db))
 	mux.Handle("GET /merchants/{code}/qr", merchants.NewQRHandler(db))
 	registrationHandler := registration.NewHandler(registration.Service{
@@ -82,6 +86,11 @@ func main() {
 		http.Redirect(w, r, "/admin/", http.StatusPermanentRedirect)
 	})
 	mux.Handle("/admin/", http.StripPrefix("/admin/", adminui.Handler()))
+	mux.HandleFunc("GET /ussd", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/ussd/", http.StatusPermanentRedirect)
+	})
+	mux.Handle("/ussd/", http.StripPrefix("/ussd/", ussdpage.StaticHandler()))
+	mux.Handle("/api/ussd/", ussd.NewHandler(db))
 
 	server := &http.Server{
 		Addr:              addr,
