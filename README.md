@@ -100,6 +100,14 @@ Run the QR test vectors with:
 go test ./internal/qr
 ```
 
+## Merchant registry
+
+`POST /merchants` creates a merchant with `pending` status. Its JSON body has
+`name` and `city`. `GET /merchants/{merchant_code}/qr` returns the EMV payload
+for that merchant. Pending and suspended merchants cannot receive payments;
+only active merchants can. Registry statuses are `pending`, `active`, and
+`suspended`.
+
 ## Layout
 
 ```text
@@ -115,10 +123,10 @@ go.mod            Go module definition
 ## Planned milestones
 
 1. Repository skeleton, Docker Postgres, and health check (complete).
-2. Ledger schema and tests that verify debits equal credits (current).
-3. Payments endpoint with idempotency for merchant and person-to-person payments.
-4. QR generation, parsing, and CRC validation.
-5. Merchant registry, user registration, and fake verification.
+2. Ledger schema and tests that verify debits equal credits (complete).
+3. Payments endpoint with idempotency for merchant and person-to-person payments (complete).
+4. QR generation, parsing, and CRC validation (complete).
+5. Merchant registry, user registration, and fake verification (current).
 6. Simulated wallets, settlement, and reconciliation.
 7. Refunds, reversals, merchant debt, and disputes.
 8. USSD simulator and admin dashboard.
