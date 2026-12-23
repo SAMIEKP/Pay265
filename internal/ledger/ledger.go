@@ -105,51 +105,9 @@ func PostTransferTx(ctx context.Context, tx *sql.Tx, fromAccountID, toAccountID 
 	if fromAccountID == "" || toAccountID == "" || fromAccountID == toAccountID || amountTambala <= 0 {
 		return "", ErrInvalidTransfer
 	}
-
-	rows, err := tx.QueryContext(ctx, `
-		SELECT id, status FROM accounts
-		WHERE id IN ($1, $2)
-		ORDER BY id
-		FOR UPDATE`, fromAccountID, toAccountID)
-	if err != nil {
-		return "", fmt.Errorf("lock transfer accounts: %w", err)
+	if err := checkTransferFunds(ctx, tx, fromAccountID, toAccountID, amountTambala); err != nil {
+		return "", err
 	}
-	locked := 0
-	inactive := false
-	for rows.Next() {
-		locked++
-		var id string
-		var status string
-		if err := rows.Scan(&id, &status); err != nil {
-			_ = rows.Close()
-			return "", fmt.Errorf("read locked account: %w", err)
-		}
-		inactive = inactive || status != "active"
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return "", fmt.Errorf("read locked accounts: %w", err)
-	}
-	if err := rows.Close(); err != nil {
-		return "", fmt.Errorf("close locked accounts: %w", err)
-	}
-	if locked != 2 {
-		return "", ErrAccountNotFound
-	}
-	if inactive {
-		return "", ErrAccountInactive
-	}
-
-	var balance int64
-	if err := tx.QueryRowContext(ctx, `
-		SELECT COALESCE(SUM(CASE WHEN entry_type = 'credit' THEN amount_tambala ELSE -amount_tambala END), 0)
-		FROM ledger_entries WHERE account_id = $1`, fromAccountID).Scan(&balance); err != nil {
-		return "", fmt.Errorf("read sender balance: %w", err)
-	}
-	if balance < amountTambala {
-		return "", ErrInsufficientBalance
-	}
-
 	transferID, err := newUUID()
 	if err != nil {
 		return "", fmt.Errorf("create transfer id: %w", err)
@@ -165,6 +123,63 @@ func PostTransferTx(ctx context.Context, tx *sql.Tx, fromAccountID, toAccountID 
 		return "", fmt.Errorf("insert ledger entries: %w", err)
 	}
 	return transferID, nil
+}
+
+// CheckTransferFundsTx locks both accounts and checks their available balance,
+// including reservations held by pending provider payments.
+func CheckTransferFundsTx(ctx context.Context, tx *sql.Tx, fromAccountID, toAccountID string, amountTambala int64) error {
+	if fromAccountID == "" || toAccountID == "" || fromAccountID == toAccountID || amountTambala <= 0 {
+		return ErrInvalidTransfer
+	}
+	return checkTransferFunds(ctx, tx, fromAccountID, toAccountID, amountTambala)
+}
+
+func checkTransferFunds(ctx context.Context, tx *sql.Tx, fromAccountID, toAccountID string, amountTambala int64) error {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, status FROM accounts
+		WHERE id IN ($1, $2)
+		ORDER BY id
+		FOR UPDATE`, fromAccountID, toAccountID)
+	if err != nil {
+		return fmt.Errorf("lock transfer accounts: %w", err)
+	}
+	locked := 0
+	inactive := false
+	for rows.Next() {
+		locked++
+		var id string
+		var status string
+		if err := rows.Scan(&id, &status); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("read locked account: %w", err)
+		}
+		inactive = inactive || status != "active"
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("read locked accounts: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close locked accounts: %w", err)
+	}
+	if locked != 2 {
+		return ErrAccountNotFound
+	}
+	if inactive {
+		return ErrAccountInactive
+	}
+
+	var balance int64
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(CASE WHEN entry_type = 'credit' THEN amount_tambala ELSE -amount_tambala END), 0)
+			- COALESCE((SELECT SUM(amount_tambala) FROM provider_payments WHERE from_account_id = $1 AND status = 'pending'), 0)
+		FROM ledger_entries WHERE account_id = $1`, fromAccountID).Scan(&balance); err != nil {
+		return fmt.Errorf("read sender balance: %w", err)
+	}
+	if balance < amountTambala {
+		return ErrInsufficientBalance
+	}
+	return nil
 }
 
 type LedgerCheck struct {

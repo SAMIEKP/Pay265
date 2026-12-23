@@ -2,6 +2,7 @@ package payments
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
@@ -13,12 +14,14 @@ import (
 	"strings"
 
 	"pay265/internal/ledger"
+	"pay265/internal/providers"
 )
 
 var (
 	ErrInvalidPayment      = errors.New("invalid payment")
 	ErrIdempotencyConflict = errors.New("idempotency key reused with different request")
 	ErrUnavailable         = errors.New("payments database is unavailable")
+	ErrProviderUnavailable = errors.New("payment provider is unavailable")
 )
 
 type Request struct {
@@ -26,6 +29,7 @@ type Request struct {
 	FromAccountID      string `json:"from_account_id"`
 	RecipientAccountID string `json:"recipient_account_id,omitempty"`
 	MerchantCode       string `json:"merchant_code,omitempty"`
+	Provider           string `json:"provider,omitempty"`
 	AmountTambala      int64  `json:"amount_tambala"`
 }
 
@@ -33,10 +37,14 @@ type Response struct {
 	TransferID    string `json:"transfer_id"`
 	Type          string `json:"type"`
 	AmountTambala int64  `json:"amount_tambala"`
+	PaymentID     string `json:"payment_id,omitempty"`
+	Provider      string `json:"provider,omitempty"`
+	Status        string `json:"status,omitempty"`
 }
 
 type Service struct {
-	DB *sql.DB
+	DB        *sql.DB
+	Providers map[string]providers.Provider
 }
 
 func (s Service) Create(ctx context.Context, key string, request Request) (Response, bool, error) {
@@ -45,6 +53,9 @@ func (s Service) Create(ctx context.Context, key string, request Request) (Respo
 	}
 	if err := validateRequest(key, request); err != nil {
 		return Response{}, false, err
+	}
+	if request.Provider != "" && s.Providers[request.Provider] == nil {
+		return Response{}, false, ErrProviderUnavailable
 	}
 	requestHash, err := hashRequest(request)
 	if err != nil {
@@ -78,13 +89,31 @@ func (s Service) Create(ctx context.Context, key string, request Request) (Respo
 		if len(storedHash) != len(requestHash) || subtle.ConstantTimeCompare(storedHash, requestHash[:]) != 1 {
 			return Response{}, false, ErrIdempotencyConflict
 		}
-		if !transferID.Valid {
-			return Response{}, false, errors.New("idempotency record has no transfer result")
+		if transferID.Valid {
+			response := Response{TransferID: transferID.String, Type: request.Type, AmountTambala: request.AmountTambala}
+			if request.Provider != "" {
+				var payment providerPayment
+				if err := tx.QueryRowContext(ctx, `
+					SELECT id, provider, from_account_id, to_account_id, amount_tambala, status, transfer_id
+					FROM provider_payments WHERE idempotency_key = $1`, key).
+					Scan(&payment.ID, &payment.Provider, &payment.FromAccountID, &payment.ToAccountID, &payment.AmountTambala, &payment.Status, &payment.TransferID); err != nil {
+					return Response{}, false, fmt.Errorf("read settled provider payment: %w", err)
+				}
+				response.PaymentID, response.Provider, response.Status = payment.ID, payment.Provider, payment.Status
+			}
+			if err := tx.Commit(); err != nil {
+				return Response{}, false, fmt.Errorf("commit idempotent replay: %w", err)
+			}
+			return response, true, nil
+		}
+		payment, err := loadProviderPayment(ctx, tx, key)
+		if err != nil {
+			return Response{}, false, err
 		}
 		if err := tx.Commit(); err != nil {
-			return Response{}, false, fmt.Errorf("commit idempotent replay: %w", err)
+			return Response{}, false, fmt.Errorf("commit pending payment retry: %w", err)
 		}
-		return Response{TransferID: transferID.String, Type: request.Type, AmountTambala: request.AmountTambala}, true, nil
+		return s.processProviderPayment(ctx, payment, request.Type, true)
 	}
 
 	toAccountID, err := s.resolveRecipient(ctx, tx, request)
@@ -99,6 +128,26 @@ func (s Service) Create(ctx context.Context, key string, request Request) (Respo
 		}
 		return Response{}, false, fmt.Errorf("read sender account: %w", err)
 	}
+	if request.Provider != "" {
+		if err := ledger.CheckTransferFundsTx(ctx, tx, request.FromAccountID, toAccountID, request.AmountTambala); err != nil {
+			return Response{}, false, err
+		}
+		paymentID, err := newPaymentID()
+		if err != nil {
+			return Response{}, false, fmt.Errorf("create provider payment id: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO provider_payments (id, idempotency_key, provider, from_account_id, to_account_id, amount_tambala, status)
+			VALUES ($1, $2, $3, $4, $5, $6, 'pending')`,
+			paymentID, key, request.Provider, request.FromAccountID, toAccountID, request.AmountTambala); err != nil {
+			return Response{}, false, fmt.Errorf("create pending provider payment: %w", err)
+		}
+		payment := providerPayment{ID: paymentID, Provider: request.Provider, FromAccountID: request.FromAccountID, ToAccountID: toAccountID, AmountTambala: request.AmountTambala, Status: "pending"}
+		if err := tx.Commit(); err != nil {
+			return Response{}, false, fmt.Errorf("commit pending provider payment: %w", err)
+		}
+		return s.processProviderPayment(ctx, payment, request.Type, false)
+	}
 	transferID, err := ledger.PostTransferTx(ctx, tx, request.FromAccountID, toAccountID, request.AmountTambala)
 	if err != nil {
 		return Response{}, false, err
@@ -111,6 +160,108 @@ func (s Service) Create(ctx context.Context, key string, request Request) (Respo
 		return Response{}, false, fmt.Errorf("commit payment: %w", err)
 	}
 	return Response{TransferID: transferID, Type: request.Type, AmountTambala: request.AmountTambala}, false, nil
+}
+
+type providerPayment struct {
+	ID            string
+	Provider      string
+	FromAccountID string
+	ToAccountID   string
+	AmountTambala int64
+	Status        string
+	TransferID    sql.NullString
+}
+
+func loadProviderPayment(ctx context.Context, tx *sql.Tx, key string) (providerPayment, error) {
+	var payment providerPayment
+	err := tx.QueryRowContext(ctx, `
+		SELECT id, provider, from_account_id, to_account_id, amount_tambala, status, transfer_id
+		FROM provider_payments WHERE idempotency_key = $1`, key).
+		Scan(&payment.ID, &payment.Provider, &payment.FromAccountID, &payment.ToAccountID, &payment.AmountTambala, &payment.Status, &payment.TransferID)
+	if err != nil {
+		return providerPayment{}, fmt.Errorf("read pending provider payment: %w", err)
+	}
+	return payment, nil
+}
+
+func (s Service) processProviderPayment(ctx context.Context, payment providerPayment, paymentType string, replay bool) (Response, bool, error) {
+	response := Response{
+		PaymentID:     payment.ID,
+		Provider:      payment.Provider,
+		Type:          paymentType,
+		AmountTambala: payment.AmountTambala,
+		Status:        "pending",
+	}
+	provider := s.Providers[payment.Provider]
+	if provider == nil {
+		return Response{}, replay, ErrProviderUnavailable
+	}
+	if err := provider.Charge(ctx, payment.ID, payment.AmountTambala); err != nil {
+		return response, replay, nil
+	}
+	settled, err := s.settleProviderPayment(ctx, payment.ID)
+	if err != nil {
+		return Response{}, replay, err
+	}
+	response.TransferID = settled.TransferID.String
+	response.Status = settled.Status
+	return response, replay, nil
+}
+
+func (s Service) settleProviderPayment(ctx context.Context, paymentID string) (providerPayment, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return providerPayment{}, fmt.Errorf("begin provider settlement: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var payment providerPayment
+	err = tx.QueryRowContext(ctx, `
+		SELECT id, provider, from_account_id, to_account_id, amount_tambala, status, transfer_id
+		FROM provider_payments WHERE id = $1 FOR UPDATE`, paymentID).
+		Scan(&payment.ID, &payment.Provider, &payment.FromAccountID, &payment.ToAccountID, &payment.AmountTambala, &payment.Status, &payment.TransferID)
+	if err != nil {
+		return providerPayment{}, fmt.Errorf("lock provider payment: %w", err)
+	}
+	if payment.Status == "settled" {
+		if err := tx.Commit(); err != nil {
+			return providerPayment{}, fmt.Errorf("commit existing provider settlement: %w", err)
+		}
+		return payment, nil
+	}
+	if payment.Status != "pending" {
+		return providerPayment{}, errors.New("invalid provider payment status")
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE provider_payments SET status = 'settling' WHERE id = $1 AND status = 'pending'`, payment.ID); err != nil {
+		return providerPayment{}, fmt.Errorf("reserve provider settlement: %w", err)
+	}
+	transferID, err := ledger.PostTransferTx(ctx, tx, payment.FromAccountID, payment.ToAccountID, payment.AmountTambala)
+	if err != nil {
+		return providerPayment{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE provider_payments SET status = 'settled', transfer_id = $2, updated_at = now()
+		WHERE id = $1 AND status = 'pending'`, payment.ID, transferID); err != nil {
+		return providerPayment{}, fmt.Errorf("mark provider payment settled: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE idempotency_keys SET transfer_id = $2 WHERE key = (SELECT idempotency_key FROM provider_payments WHERE id = $1)`, payment.ID, transferID); err != nil {
+		return providerPayment{}, fmt.Errorf("save provider payment result: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return providerPayment{}, fmt.Errorf("commit provider settlement: %w", err)
+	}
+	payment.Status = "settled"
+	payment.TransferID = sql.NullString{String: transferID, Valid: true}
+	return payment, nil
+}
+
+func newPaymentID() (string, error) {
+	var value [16]byte
+	if _, err := rand.Read(value[:]); err != nil {
+		return "", err
+	}
+	value[6] = value[6]&0x0f | 0x40
+	value[8] = value[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", value[0:4], value[4:6], value[6:8], value[8:10], value[10:16]), nil
 }
 
 func (s Service) resolveRecipient(ctx context.Context, tx *sql.Tx, request Request) (string, error) {
@@ -162,6 +313,9 @@ func validateRequest(key string, request Request) error {
 	default:
 		return fmt.Errorf("%w: type must be merchant or p2p", ErrInvalidPayment)
 	}
+	if request.Provider != "" && request.Provider != providers.Airtel && request.Provider != providers.Mpamba && request.Provider != providers.Bank {
+		return fmt.Errorf("%w: provider must be airtel, mpamba, or bank", ErrInvalidPayment)
+	}
 	return nil
 }
 
@@ -179,6 +333,10 @@ type Handler struct {
 
 func NewHandler(db *sql.DB) http.Handler {
 	return Handler{Service: Service{DB: db}}
+}
+
+func NewHandlerWithProviders(db *sql.DB, providerSet map[string]providers.Provider) http.Handler {
+	return Handler{Service: Service{DB: db, Providers: providerSet}}
 }
 
 func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -224,12 +382,17 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, ErrUnavailable):
 			status = http.StatusServiceUnavailable
 			message = ErrUnavailable.Error()
+		case errors.Is(err, ErrProviderUnavailable):
+			status = http.StatusServiceUnavailable
+			message = ErrProviderUnavailable.Error()
 		}
 		writeError(w, status, message)
 		return
 	}
 	status := http.StatusCreated
-	if replay {
+	if response.Status == "pending" {
+		status = http.StatusAccepted
+	} else if replay {
 		status = http.StatusOK
 	}
 	w.Header().Set("Content-Type", "application/json")

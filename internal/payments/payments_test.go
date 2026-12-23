@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"pay265/internal/providers"
 )
 
 const (
@@ -272,6 +273,134 @@ func TestIdempotencyKeyRejectsDifferentRequest(t *testing.T) {
 	_, _, err = (Service{DB: db}).Create(context.Background(), "conflict-key", changed)
 	if !errors.Is(err, ErrIdempotencyConflict) {
 		t.Fatalf("got %v, want ErrIdempotencyConflict", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProviderTimeoutStaysPendingAndRetrySettlesOnce(t *testing.T) {
+	db, mock := newPaymentMock(t)
+	provider := providers.NewAirtelMock(providers.Options{TimeoutAfterCharge: 1})
+	request := Request{Type: "p2p", FromAccountID: fromID, RecipientAccountID: toID, AmountTambala: 300, Provider: providers.Airtel}
+	const key = "provider-timeout-retry"
+	hash, err := hashRequest(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := Service{DB: db, Providers: map[string]providers.Provider{providers.Airtel: provider}}
+
+	mock.ExpectBegin()
+	mock.ExpectExec("INSERT INTO idempotency_keys").
+		WithArgs(key, hash[:]).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery("SELECT id FROM accounts WHERE id = $1 AND account_type = 'user'").
+		WithArgs(toID).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(toID))
+	mock.ExpectQuery("SELECT id FROM accounts WHERE id = $1 AND account_type = 'user'").
+		WithArgs(fromID).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(fromID))
+	mock.ExpectQuery("SELECT id, status FROM accounts").
+		WithArgs(fromID, toID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(fromID, "active").AddRow(toID, "active"))
+	mock.ExpectQuery("FROM ledger_entries WHERE account_id = $1").
+		WithArgs(fromID).
+		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(int64(1000)))
+	mock.ExpectExec("INSERT INTO provider_payments").
+		WithArgs(sqlmock.AnyArg(), key, providers.Airtel, fromID, toID, int64(300)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	requestBody, _ := json.Marshal(request)
+	firstRequest := httptest.NewRequest("POST", "/payments", bytes.NewReader(requestBody))
+	firstRequest.Header.Set("Idempotency-Key", key)
+	firstResponse := httptest.NewRecorder()
+	Handler{Service: service}.ServeHTTP(firstResponse, firstRequest)
+	var pending Response
+	if err := json.Unmarshal(firstResponse.Body.Bytes(), &pending); err != nil {
+		t.Fatal(err)
+	}
+	if firstResponse.Code != 202 || pending.Status != "pending" || pending.PaymentID == "" {
+		t.Fatalf("first response HTTP %d, payload %+v; want pending", firstResponse.Code, pending)
+	}
+	if provider.SuccessfulCharges() != 1 {
+		t.Fatalf("timeout-after-charge simulated %d charges, want one", provider.SuccessfulCharges())
+	}
+
+	mock.ExpectBegin()
+	mock.ExpectExec("INSERT INTO idempotency_keys").
+		WithArgs(key, hash[:]).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery("SELECT request_hash, transfer_id FROM idempotency_keys WHERE key = $1").
+		WithArgs(key).
+		WillReturnRows(sqlmock.NewRows([]string{"request_hash", "transfer_id"}).AddRow(hash[:], nil))
+	mock.ExpectQuery("FROM provider_payments WHERE idempotency_key = $1").
+		WithArgs(key).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "provider", "from_account_id", "to_account_id", "amount_tambala", "status", "transfer_id"}).
+			AddRow(pending.PaymentID, providers.Airtel, fromID, toID, int64(300), "pending", nil))
+	mock.ExpectCommit()
+
+	mock.ExpectBegin()
+	mock.ExpectQuery("FROM provider_payments WHERE id = $1 FOR UPDATE").
+		WithArgs(pending.PaymentID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "provider", "from_account_id", "to_account_id", "amount_tambala", "status", "transfer_id"}).
+			AddRow(pending.PaymentID, providers.Airtel, fromID, toID, int64(300), "pending", nil))
+	mock.ExpectExec("UPDATE provider_payments SET status = 'settling'").
+		WithArgs(pending.PaymentID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery("SELECT id, status FROM accounts").
+		WithArgs(fromID, toID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(fromID, "active").AddRow(toID, "active"))
+	mock.ExpectQuery("FROM ledger_entries WHERE account_id = $1").
+		WithArgs(fromID).
+		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(int64(1000)))
+	mock.ExpectExec("INSERT INTO transfers").
+		WithArgs(sqlmock.AnyArg(), fromID, toID, int64(300)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("INSERT INTO ledger_entries").
+		WithArgs(sqlmock.AnyArg(), fromID, toID, int64(300)).
+		WillReturnResult(sqlmock.NewResult(0, 2))
+	mock.ExpectExec("UPDATE provider_payments SET status = 'settled'").
+		WithArgs(pending.PaymentID, sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("UPDATE idempotency_keys SET transfer_id").
+		WithArgs(pending.PaymentID, sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	retryRequest := httptest.NewRequest("POST", "/payments", bytes.NewReader(requestBody))
+	retryRequest.Header.Set("Idempotency-Key", key)
+	retryResponse := httptest.NewRecorder()
+	Handler{Service: service}.ServeHTTP(retryResponse, retryRequest)
+	var settled Response
+	if err := json.Unmarshal(retryResponse.Body.Bytes(), &settled); err != nil {
+		t.Fatal(err)
+	}
+	if retryResponse.Code != 200 || settled.Status != "settled" || settled.TransferID == "" || settled.PaymentID != pending.PaymentID {
+		t.Fatalf("retry response HTTP %d, payload %+v; want settled", retryResponse.Code, settled)
+	}
+	if provider.SuccessfulCharges() != 1 {
+		t.Fatalf("retry performed %d external charges, want one", provider.SuccessfulCharges())
+	}
+
+	mock.ExpectBegin()
+	mock.ExpectExec("INSERT INTO idempotency_keys").
+		WithArgs(key, hash[:]).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery("SELECT request_hash, transfer_id FROM idempotency_keys WHERE key = $1").
+		WithArgs(key).
+		WillReturnRows(sqlmock.NewRows([]string{"request_hash", "transfer_id"}).AddRow(hash[:], settled.TransferID))
+	mock.ExpectQuery("FROM provider_payments WHERE idempotency_key = $1").
+		WithArgs(key).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "provider", "from_account_id", "to_account_id", "amount_tambala", "status", "transfer_id"}).
+			AddRow(settled.PaymentID, providers.Airtel, fromID, toID, int64(300), "settled", settled.TransferID))
+	mock.ExpectCommit()
+	third, replay, err := service.Create(context.Background(), key, request)
+	if err != nil || !replay || third.TransferID != settled.TransferID || third.PaymentID != settled.PaymentID {
+		t.Fatalf("third result %+v replay=%t error=%v; want original settlement", third, replay, err)
+	}
+	if provider.SuccessfulCharges() != 1 {
+		t.Fatalf("replay performed %d external charges, want one", provider.SuccessfulCharges())
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)

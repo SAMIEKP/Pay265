@@ -6,12 +6,14 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"pay265/internal/ledger"
 	"pay265/internal/merchants"
 	"pay265/internal/payments"
+	"pay265/internal/providers"
 	"pay265/internal/registration"
 )
 
@@ -44,7 +46,22 @@ func main() {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("OK\n"))
 	})
-	mux.Handle("POST /payments", payments.NewHandler(db))
+	providerOptions := providers.Options{}
+	if delayMS, err := strconv.Atoi(os.Getenv("MOCK_PROVIDER_DELAY_MS")); err == nil && delayMS > 0 {
+		providerOptions.Delay = time.Duration(delayMS) * time.Millisecond
+	}
+	if timeouts, err := strconv.Atoi(os.Getenv("MOCK_PROVIDER_TIMEOUTS")); err == nil && timeouts > 0 {
+		providerOptions.TimeoutAfterCharge = timeouts
+	}
+	if failures, err := strconv.Atoi(os.Getenv("MOCK_PROVIDER_FAILURES")); err == nil && failures > 0 {
+		providerOptions.Failures = failures
+	}
+	providerSet := map[string]providers.Provider{
+		providers.Airtel: providers.NewAirtelMock(providerOptions),
+		providers.Mpamba: providers.NewMpambaMock(providerOptions),
+		providers.Bank:   providers.NewBankMock(providerOptions),
+	}
+	mux.Handle("POST /payments", payments.NewHandlerWithProviders(db, providerSet))
 	mux.Handle("POST /merchants", merchants.NewCreateHandler(db))
 	mux.Handle("GET /merchants/{code}/qr", merchants.NewQRHandler(db))
 	registrationHandler := registration.NewHandler(registration.Service{
