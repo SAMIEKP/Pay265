@@ -106,7 +106,7 @@ exits with status 1 when it finds one. A clean report returns an empty
 
 ## Admin API
 
-The static dashboard will be served at `/admin/`; its API is a separate handler
+The static dashboard is served at `/admin/`; its API is a separate handler
 under `/api/admin/`. Admin API routes require both `ADMIN_API_TOKEN` as a Bearer token and
 `X-Admin-OTP` on every request. Set both values in the local environment; the
 API rejects admin access when either is unset. `ADMIN_ACTOR_ID` names the demo
@@ -122,6 +122,12 @@ admin in the audit log. Do not commit these values.
 Successful reads and changes write an audit row in the same transaction as
 the action. Denied and invalid requests are also logged. A database trigger
 rejects audit row updates and deletes.
+
+The dashboard is a static page under `admin/`. Open `http://localhost:8080/admin/`,
+enter the configured admin token and second factor, then connect. Use Refresh
+after a payment to reload the summary, recent transfers and merchant registry.
+Merchant status changes and ledger checks are sent to the API; validation and
+ledger decisions stay server side.
 
 Example person-to-person request:
 

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
+	adminui "pay265/admin"
 	"pay265/internal/adminapi"
 	"pay265/internal/ledger"
 	"pay265/internal/merchants"
@@ -77,6 +78,10 @@ func main() {
 	mux.HandleFunc("POST /users", registrationHandler.Register)
 	mux.HandleFunc("POST /users/{id}/verify", registrationHandler.Verify)
 	mux.Handle("/api/admin/", adminapi.NewHandler(db, os.Getenv("ADMIN_API_TOKEN"), os.Getenv("ADMIN_API_OTP"), os.Getenv("ADMIN_ACTOR_ID")))
+	mux.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/admin/", http.StatusPermanentRedirect)
+	})
+	mux.Handle("/admin/", http.StripPrefix("/admin/", adminui.Handler()))
 
 	server := &http.Server{
 		Addr:              addr,

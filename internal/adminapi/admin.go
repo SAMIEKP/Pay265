@@ -22,6 +22,7 @@ func NewHandler(db *sql.DB, token, otp, actor string) http.Handler {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/admin/transactions", h.transactions)
+	mux.HandleFunc("GET /api/admin/summary", h.summary)
 	mux.HandleFunc("GET /api/admin/merchants", h.merchants)
 	mux.HandleFunc("PATCH /api/admin/merchants/{code}/status", h.merchantStatus)
 	mux.HandleFunc("GET /api/admin/balances", h.balances)
@@ -30,6 +31,41 @@ func NewHandler(db *sql.DB, token, otp, actor string) http.Handler {
 	mux.HandleFunc("GET /api/admin/audit", h.auditLog)
 	mux.HandleFunc("PATCH /api/admin/disputes/{id}", h.resolveDispute)
 	return h.authorize(mux)
+}
+
+func (h Handler) summary(w http.ResponseWriter, r *http.Request) {
+	h.run(w, r, "summary.read", "dashboard", func(tx *sql.Tx) (any, int, error) {
+		var transferCount, volume, activeMerchants, suspendedMerchants, openDisputes, merchantDebt, unbalanced int64
+		if err := tx.QueryRowContext(r.Context(), `SELECT COUNT(*),COALESCE(SUM(amount_tambala),0) FROM transfers`).Scan(&transferCount, &volume); err != nil {
+			return nil, 500, err
+		}
+		if err := tx.QueryRowContext(r.Context(), `SELECT COUNT(*) FILTER(WHERE status='active'),COUNT(*) FILTER(WHERE status='suspended') FROM merchants`).Scan(&activeMerchants, &suspendedMerchants); err != nil {
+			return nil, 500, err
+		}
+		if err := tx.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM disputes WHERE status='open'`).Scan(&openDisputes); err != nil {
+			return nil, 500, err
+		}
+		if err := tx.QueryRowContext(r.Context(), `SELECT COALESCE(SUM(outstanding_tambala),0) FROM merchant_refund_debts`).Scan(&merchantDebt); err != nil {
+			return nil, 500, err
+		}
+		if err := tx.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM (SELECT t.id FROM transfers t LEFT JOIN ledger_entries le ON le.transfer_id=t.id GROUP BY t.id,t.amount_tambala HAVING COUNT(le.id)<>2 OR COALESCE(SUM(le.amount_tambala) FILTER(WHERE le.entry_type='debit'),0)<>t.amount_tambala OR COALESCE(SUM(le.amount_tambala) FILTER(WHERE le.entry_type='credit'),0)<>t.amount_tambala) bad`).Scan(&unbalanced); err != nil {
+			return nil, 500, err
+		}
+		alerts := []string{}
+		if suspendedMerchants > 0 {
+			alerts = append(alerts, "Suspended merchants need review.")
+		}
+		if openDisputes > 0 {
+			alerts = append(alerts, "Open disputes need a decision.")
+		}
+		if merchantDebt > 0 {
+			alerts = append(alerts, "Merchant refund debt is outstanding.")
+		}
+		if unbalanced > 0 {
+			alerts = append(alerts, "Ledger check found unbalanced transfers.")
+		}
+		return map[string]any{"transaction_count": transferCount, "volume_tambala": volume, "active_merchants": activeMerchants, "suspended_merchants": suspendedMerchants, "open_disputes": openDisputes, "merchant_debt_tambala": merchantDebt, "unbalanced_transfers": unbalanced, "alerts": alerts}, 200, nil
+	})
 }
 
 func (h Handler) authorize(next http.Handler) http.Handler {
@@ -170,7 +206,7 @@ func (h Handler) ledgerCheck(w http.ResponseWriter, r *http.Request) {
 	h.run(w, r, "ledger.check", "ledger", func(tx *sql.Tx) (any, int, error) {
 		var debits, credits, invalid int64
 		err := tx.QueryRowContext(r.Context(), `SELECT COALESCE(SUM(amount_tambala) FILTER(WHERE entry_type='debit'),0),COALESCE(SUM(amount_tambala) FILTER(WHERE entry_type='credit'),0),(SELECT COUNT(*) FROM (SELECT t.id FROM transfers t LEFT JOIN ledger_entries le ON le.transfer_id=t.id GROUP BY t.id,t.amount_tambala HAVING COUNT(le.id)<>2 OR COALESCE(SUM(le.amount_tambala) FILTER(WHERE le.entry_type='debit'),0)<>t.amount_tambala OR COALESCE(SUM(le.amount_tambala) FILTER(WHERE le.entry_type='credit'),0)<>t.amount_tambala) x) FROM ledger_entries`).Scan(&debits, &credits, &invalid)
-		return map[string]int64{"debits_tambala": debits, "credits_tambala": credits, "unbalanced_transfers": invalid}, 200, err
+		return map[string]any{"debits_tambala": debits, "credits_tambala": credits, "unbalanced_transfers": invalid, "balanced": err == nil && debits == credits && invalid == 0}, 200, err
 	})
 }
 func (h Handler) disputes(w http.ResponseWriter, r *http.Request) {
