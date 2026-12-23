@@ -29,6 +29,7 @@ func NewHandler(db *sql.DB, token, otp, actor string) http.Handler {
 	mux.HandleFunc("GET /api/admin/ledger/check", h.ledgerCheck)
 	mux.HandleFunc("GET /api/admin/disputes", h.disputes)
 	mux.HandleFunc("GET /api/admin/audit", h.auditLog)
+	mux.HandleFunc("GET /api/admin/ussd/problems", h.ussdProblems)
 	mux.HandleFunc("PATCH /api/admin/disputes/{id}", h.resolveDispute)
 	return h.authorize(mux)
 }
@@ -245,6 +246,26 @@ func (h Handler) auditLog(w http.ResponseWriter, r *http.Request) {
 				return nil, 500, err
 			}
 			out = append(out, map[string]any{"id": id, "actor": actor, "action": action, "target": target, "outcome": outcome, "created_at": created})
+		}
+		return out, 200, rows.Err()
+	})
+}
+
+func (h Handler) ussdProblems(w http.ResponseWriter, r *http.Request) {
+	h.run(w, r, "ussd.problems.list", "ussd_problems", func(tx *sql.Tx) (any, int, error) {
+		rows, err := tx.QueryContext(r.Context(), `SELECT p.id,p.account_id,p.category,p.description,p.status,p.created_at FROM ussd_problems p ORDER BY p.created_at DESC LIMIT 200`)
+		if err != nil {
+			return nil, 500, err
+		}
+		defer rows.Close()
+		out := []map[string]any{}
+		for rows.Next() {
+			var id, account, category, description, status string
+			var created time.Time
+			if err := rows.Scan(&id, &account, &category, &description, &status, &created); err != nil {
+				return nil, 500, err
+			}
+			out = append(out, map[string]any{"id": id, "account_id": account, "category": category, "description": description, "status": status, "created_at": created})
 		}
 		return out, 200, rows.Err()
 	})

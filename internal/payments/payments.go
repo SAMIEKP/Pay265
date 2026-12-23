@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"pay265/internal/ledger"
+	"pay265/internal/pins"
 	"pay265/internal/providers"
 )
 
@@ -45,6 +46,7 @@ type Response struct {
 type Service struct {
 	DB        *sql.DB
 	Providers map[string]providers.Provider
+	PINs      *pins.Service
 }
 
 func (s Service) Create(ctx context.Context, key string, request Request) (Response, bool, error) {
@@ -321,6 +323,10 @@ func NewHandlerWithProviders(db *sql.DB, providerSet map[string]providers.Provid
 	return Handler{Service: Service{DB: db, Providers: providerSet}}
 }
 
+func NewHandlerWithProvidersAndPIN(db *sql.DB, providerSet map[string]providers.Provider, pinService *pins.Service) http.Handler {
+	return Handler{Service: Service{DB: db, Providers: providerSet, PINs: pinService}}
+}
+
 func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -342,6 +348,31 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
 		writeError(w, http.StatusBadRequest, "request must contain one JSON object")
 		return
+	}
+	if pin := r.Header.Get("X-USSD-PIN"); pin != "" || r.Header.Get("X-USSD-Device") != "" {
+		if pin == "" || h.Service.PINs == nil {
+			writeError(w, http.StatusBadRequest, "PIN verification is unavailable")
+			return
+		}
+		if err := h.Service.PINs.Verify(r.Context(), request.FromAccountID, r.Header.Get("X-USSD-Device"), pin); err != nil {
+			status := http.StatusUnauthorized
+			message := "PIN is invalid"
+			if errors.Is(err, pins.ErrRateLimited) {
+				status = http.StatusTooManyRequests
+				message = err.Error()
+			} else if errors.Is(err, pins.ErrInvalidRequest) {
+				status = http.StatusBadRequest
+				message = err.Error()
+			} else if errors.Is(err, pins.ErrInvalidPIN) {
+				status = http.StatusUnauthorized
+				message = err.Error()
+			} else {
+				status = http.StatusServiceUnavailable
+				message = "PIN verification is unavailable"
+			}
+			writeError(w, status, message)
+			return
+		}
 	}
 
 	response, replay, err := h.Service.Create(r.Context(), key, request)

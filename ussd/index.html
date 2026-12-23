@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#132923">
+  <title>Pay265 · USSD simulator</title><link rel="stylesheet" href="/ussd/css/styles.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="page-head"><a class="wordmark" href="/">Pay<span>265</span></a><div><span class="demo-tag"><i></i> LIVE SIMULATION</span><h1>USSD simulator</h1><p>Explore Pay265 using a familiar phone menu.</p></div></header>
+    <section class="workspace">
+      <div class="phone-column"><div class="phone"><div class="earpiece"></div><div class="screen"><div class="statusline"><span>Pay265</span><span id="clock">09:41</span></div><div id="ussd-content" class="ussd-content"></div><div class="softkeys"><span id="soft-left">SELECT</span><span id="soft-right">EXIT</span></div></div><div class="phone-controls"><span class="control-key">◀</span><span class="control-key round">●</span><span class="control-key">▶</span></div><div class="keypad" aria-hidden="true">1 <span>2 ABC</span> <span>3 DEF</span><span>4 GHI</span><span>5 JKL</span><span>6 MNO</span><span>7 PQRS</span><span>8 TUV</span><span>9 WXYZ</span><span>*</span><span>0 +</span><span>#</span></div></div><div class="phone-caption"><span class="signal-bars">▂▄▆</span> Malawi · Simulated session</div></div>
+      <div class="interaction-column">
+        <div class="session-bar"><div><span class="session-label">SESSION ACCOUNT</span><strong id="account-label">Fictional User A</strong></div><label class="sr-only" for="account">Select demo account</label><select id="account"><option value="10000000-0000-4000-8000-000000000001">Fictional User A</option><option value="10000000-0000-4000-8000-000000000002">Fictional User B</option></select></div>
+        <div class="panel menu-panel"><div class="panel-head"><div><span class="step-tag" id="step-tag">STEP 01</span><h2 id="step-title">Welcome</h2></div><button id="restart" class="text-button" type="button">Restart session</button></div><p id="step-help" class="step-help">Choose an option on the phone to begin.</p><div id="menu-actions" class="menu-actions"></div></div>
+        <div class="panel guide-panel"><div class="guide-mark">i</div><div><strong>How the simulator works</strong><p>Menu payments use the same Pay265 payment endpoint and idempotency rules as the app. Balances and history come from the ledger.</p></div></div>
+        <p class="demo-note">Demo only · Use fictional seeded accounts and merchants.</p>
+      </div>
+    </section>
+    <footer>Pay265 USSD <span>·</span> Short menus, quick responses</footer>
+  </main>
+  <script type="module" src="/ussd/js/ussd.js"></script>
+</body>
+</html>

@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 type account struct {
@@ -51,6 +53,14 @@ var wallets = []wallet{
 	{"33000000-0000-4000-8000-000000000003", accounts[6].id, "bank", "fake-bank-wallet-001"},
 }
 
+var openingBalances = []struct {
+	transferID, fromID, toID string
+	amount                   int64
+}{
+	{"51000000-0000-4000-8000-000000000001", accounts[7].id, accounts[0].id, 500000},
+	{"51000000-0000-4000-8000-000000000002", accounts[7].id, accounts[1].id, 300000},
+}
+
 // Seed inserts the fixed fictional demo records. Repeated calls update the same IDs.
 // Set reset to clear all application data before reseeding; this is for local demos only.
 func Seed(ctx context.Context, db *sql.DB, reset bool) error {
@@ -65,12 +75,28 @@ func Seed(ctx context.Context, db *sql.DB, reset bool) error {
 			return fmt.Errorf("reset application data: %w", err)
 		}
 	}
+	demoPINHash, err := bcrypt.GenerateFromPassword([]byte("1234"), bcrypt.DefaultCost)
+	if err != nil {
+		return fmt.Errorf("hash fictional demo PIN: %w", err)
+	}
 	for _, item := range accounts {
+		var pinHash any
+		if item.typeName == "user" {
+			pinHash = demoPINHash
+		}
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO accounts (id, account_type, display_name) VALUES ($1, $2, $3)
-			ON CONFLICT (id) DO UPDATE SET account_type = EXCLUDED.account_type, display_name = EXCLUDED.display_name`,
-			item.id, item.typeName, item.displayName); err != nil {
+			INSERT INTO accounts (id, account_type, display_name, pin_hash) VALUES ($1, $2, $3, $4)
+			ON CONFLICT (id) DO UPDATE SET account_type = EXCLUDED.account_type, display_name = EXCLUDED.display_name, pin_hash = COALESCE(EXCLUDED.pin_hash, accounts.pin_hash)`,
+			item.id, item.typeName, item.displayName, pinHash); err != nil {
 			return fmt.Errorf("seed account %s: %w", item.id, err)
+		}
+	}
+	for _, item := range openingBalances {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO transfers(id,from_account_id,to_account_id,amount_tambala) VALUES($1,$2,$3,$4) ON CONFLICT(id) DO NOTHING`, item.transferID, item.fromID, item.toID, item.amount); err != nil {
+			return fmt.Errorf("seed opening transfer %s: %w", item.transferID, err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO ledger_entries(transfer_id,account_id,entry_type,amount_tambala) VALUES($1,$2,'debit',$4),($1,$3,'credit',$4) ON CONFLICT(transfer_id,entry_type) DO NOTHING`, item.transferID, item.fromID, item.toID, item.amount); err != nil {
+			return fmt.Errorf("seed opening entries %s: %w", item.transferID, err)
 		}
 	}
 	for _, item := range users {

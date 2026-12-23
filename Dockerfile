@@ -4,6 +4,7 @@ COPY go.mod go.sum ./
 COPY cmd ./cmd
 COPY internal ./internal
 COPY admin ./admin
+COPY ussd ./ussd
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/pay265 ./cmd/api
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/pay265-seed ./cmd/seed
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/pay265-settlement ./cmd/settlement
