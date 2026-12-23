@@ -104,6 +104,24 @@ the reconciliation command without `-generate`; it prints JSON mismatches and
 exits with status 1 when it finds one. A clean report returns an empty
 `mismatches` list.
 
+## Admin API
+
+Admin routes require both `ADMIN_API_TOKEN` as a Bearer token and
+`X-Admin-OTP` on every request. Set both values in the local environment; the
+API rejects admin access when either is unset. `ADMIN_ACTOR_ID` names the demo
+admin in the audit log. Do not commit these values.
+
+- `GET /admin/transactions`, `/admin/merchants`, `/admin/balances`,
+  `/admin/ledger/check`, `/admin/disputes`, and `/admin/audit`
+- `PATCH /admin/merchants/{code}/status` with `{"status":"active"}` or
+  `{"status":"suspended"}`
+- `PATCH /admin/disputes/{id}` with a resolved or rejected status and a short
+  resolution
+
+Successful reads and changes write an audit row in the same transaction as
+the action. Denied and invalid requests are also logged. A database trigger
+rejects audit row updates and deletes.
+
 Example person-to-person request:
 
 ```json

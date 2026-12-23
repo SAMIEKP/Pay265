@@ -11,6 +11,9 @@ services:
       MOCK_PROVIDER_DELAY_MS: "${MOCK_PROVIDER_DELAY_MS:-0}"
       MOCK_PROVIDER_TIMEOUTS: "${MOCK_PROVIDER_TIMEOUTS:-0}"
       MOCK_PROVIDER_FAILURES: "${MOCK_PROVIDER_FAILURES:-0}"
+      ADMIN_API_TOKEN: "${ADMIN_API_TOKEN:-}"
+      ADMIN_API_OTP: "${ADMIN_API_OTP:-}"
+      ADMIN_ACTOR_ID: "${ADMIN_ACTOR_ID:-demo-admin}"
     depends_on:
       db:
         condition: service_healthy
