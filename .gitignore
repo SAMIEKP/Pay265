@@ -8,6 +8,7 @@
 *.pfx
 
 # Go build outputs
+.cache/
 /bin/
 /dist/
 *.exe

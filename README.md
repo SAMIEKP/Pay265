@@ -26,14 +26,27 @@ to remove that local development data.
 
 ## Run the API without Docker
 
-With Go 1.22 or newer installed:
+With Go 1.25 or newer installed:
 
 ```sh
 go run ./cmd/api
 ```
 
 The service defaults to port `8080`. Set `HTTP_ADDR` to change the listen
-address.
+address. When `DATABASE_URL` is set, the service connects to Postgres and
+applies embedded migrations before serving requests.
+
+## Ledger
+
+Amounts are stored as integer tambala. `internal/ledger` contains the account,
+transfer, and ledger entry migration, atomic transfer posting, and a ledger
+check that reports total debits and credits and detects incomplete transfers.
+
+Run the ledger tests with:
+
+```sh
+go test ./...
+```
 
 ## Layout
 
@@ -46,8 +59,8 @@ go.mod            Go module definition
 
 ## Planned milestones
 
-1. Repository skeleton, Docker Postgres, and health check (current).
-2. Ledger schema and tests that verify debits equal credits.
+1. Repository skeleton, Docker Postgres, and health check (complete).
+2. Ledger schema and tests that verify debits equal credits (current).
 3. Payments endpoint with idempotency for merchant and person-to-person payments.
 4. QR generation, parsing, and CRC validation.
 5. Merchant registry, user registration, and fake verification.
