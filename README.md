@@ -67,6 +67,26 @@ docker compose run --rm --entrypoint /usr/local/bin/pay265-seed api -reset
 `-reset` truncates the accounts table and all related application tables via
 foreign key cascade. Use it only for the local demo database.
 
+## Payments endpoint
+
+`POST /payments` requires an `Idempotency-Key` header and accepts positive
+integer `amount_tambala` values. Merchant payments use `type: "merchant"` and
+`merchant_code`; person-to-person payments use `type: "p2p"` and
+`recipient_account_id`. Both require `from_account_id`. Replaying the same key
+and request returns the original transfer result; reusing a key with a
+different request returns HTTP 409.
+
+Example person-to-person request:
+
+```json
+{
+  "type": "p2p",
+  "from_account_id": "10000000-0000-4000-8000-000000000001",
+  "recipient_account_id": "10000000-0000-4000-8000-000000000002",
+  "amount_tambala": 5000
+}
+```
+
 ## Layout
 
 ```text

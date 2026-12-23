@@ -10,6 +10,7 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"pay265/internal/ledger"
+	"pay265/internal/payments"
 )
 
 func main() {
@@ -17,11 +18,13 @@ func main() {
 	if addr == "" {
 		addr = ":8080"
 	}
+	var db *sql.DB
 	if dsn := os.Getenv("DATABASE_URL"); dsn != "" {
-		db, err := sql.Open("pgx", dsn)
+		openedDB, err := sql.Open("pgx", dsn)
 		if err != nil {
 			log.Fatal("open database: ", err)
 		}
+		db = openedDB
 		defer db.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -39,6 +42,7 @@ func main() {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("OK\n"))
 	})
+	mux.Handle("POST /payments", payments.NewHandler(db))
 
 	server := &http.Server{
 		Addr:              addr,
