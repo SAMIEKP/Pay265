@@ -172,7 +172,7 @@ func checkTransferFunds(ctx context.Context, tx *sql.Tx, fromAccountID, toAccoun
 	var balance int64
 	if err := tx.QueryRowContext(ctx, `
 		SELECT COALESCE(SUM(CASE WHEN entry_type = 'credit' THEN amount_tambala ELSE -amount_tambala END), 0)
-			- COALESCE((SELECT SUM(amount_tambala) FROM provider_payments WHERE from_account_id = $1 AND status = 'pending'), 0)
+			- COALESCE((SELECT SUM(amount_tambala) FROM provider_payments WHERE from_account_id = $1 AND status IN ('pending', 'paid')), 0)
 		FROM ledger_entries WHERE account_id = $1`, fromAccountID).Scan(&balance); err != nil {
 		return fmt.Errorf("read sender balance: %w", err)
 	}

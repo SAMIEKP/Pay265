@@ -79,9 +79,30 @@ different request returns HTTP 409.
 An optional `provider` field selects `airtel`, `mpamba`, or `bank`. Provider
 payments return HTTP 202 with `status: "pending"` when a call times out or
 fails. Retry the same request with the same idempotency key; once the provider
-confirms it, the service settles one ledger transfer. Compose can simulate
-delay and responses with `MOCK_PROVIDER_DELAY_MS`, `MOCK_PROVIDER_TIMEOUTS`,
-and `MOCK_PROVIDER_FAILURES`.
+confirms it, the request becomes `paid` but remains unsettled. The morning
+settlement run posts one ledger transfer and changes it to `settled`. Compose
+can simulate delay and responses with `MOCK_PROVIDER_DELAY_MS`,
+`MOCK_PROVIDER_TIMEOUTS`, and `MOCK_PROVIDER_FAILURES`.
+
+Run the morning settlement job to post each paid provider payment to the
+ledger exactly once:
+
+```sh
+docker compose run --rm --entrypoint /usr/local/bin/pay265-settlement api
+```
+
+Generate a fictional provider report and reconcile it against payment state
+and ledger entries:
+
+```sh
+docker compose run --rm --entrypoint /usr/local/bin/pay265-reconcile api -generate
+```
+
+The generated `reports/provider-report.csv` is mounted from the project
+directory and ignored by Git. Edit an amount or remove a settled row, then run
+the reconciliation command without `-generate`; it prints JSON mismatches and
+exits with status 1 when it finds one. A clean report returns an empty
+`mismatches` list.
 
 Example person-to-person request:
 

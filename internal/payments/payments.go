@@ -113,6 +113,9 @@ func (s Service) Create(ctx context.Context, key string, request Request) (Respo
 		if err := tx.Commit(); err != nil {
 			return Response{}, false, fmt.Errorf("commit pending payment retry: %w", err)
 		}
+		if payment.Status == "paid" {
+			return providerResponse(payment, request.Type), true, nil
+		}
 		return s.processProviderPayment(ctx, payment, request.Type, true)
 	}
 
@@ -185,73 +188,52 @@ func loadProviderPayment(ctx context.Context, tx *sql.Tx, key string) (providerP
 }
 
 func (s Service) processProviderPayment(ctx context.Context, payment providerPayment, paymentType string, replay bool) (Response, bool, error) {
-	response := Response{
-		PaymentID:     payment.ID,
-		Provider:      payment.Provider,
-		Type:          paymentType,
-		AmountTambala: payment.AmountTambala,
-		Status:        "pending",
-	}
 	provider := s.Providers[payment.Provider]
 	if provider == nil {
 		return Response{}, replay, ErrProviderUnavailable
 	}
 	if err := provider.Charge(ctx, payment.ID, payment.AmountTambala); err != nil {
-		return response, replay, nil
+		return providerResponse(payment, paymentType), replay, nil
 	}
-	settled, err := s.settleProviderPayment(ctx, payment.ID)
+	status, err := s.markProviderPaid(ctx, payment.ID)
 	if err != nil {
 		return Response{}, replay, err
 	}
-	response.TransferID = settled.TransferID.String
-	response.Status = settled.Status
-	return response, replay, nil
+	payment.Status = status
+	return providerResponse(payment, paymentType), replay, nil
 }
 
-func (s Service) settleProviderPayment(ctx context.Context, paymentID string) (providerPayment, error) {
+func providerResponse(payment providerPayment, paymentType string) Response {
+	return Response{
+		PaymentID:     payment.ID,
+		Provider:      payment.Provider,
+		Type:          paymentType,
+		AmountTambala: payment.AmountTambala,
+		Status:        payment.Status,
+		TransferID:    payment.TransferID.String,
+	}
+}
+
+func (s Service) markProviderPaid(ctx context.Context, paymentID string) (string, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return providerPayment{}, fmt.Errorf("begin provider settlement: %w", err)
+		return "", fmt.Errorf("begin provider payment update: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	var payment providerPayment
-	err = tx.QueryRowContext(ctx, `
-		SELECT id, provider, from_account_id, to_account_id, amount_tambala, status, transfer_id
-		FROM provider_payments WHERE id = $1 FOR UPDATE`, paymentID).
-		Scan(&payment.ID, &payment.Provider, &payment.FromAccountID, &payment.ToAccountID, &payment.AmountTambala, &payment.Status, &payment.TransferID)
-	if err != nil {
-		return providerPayment{}, fmt.Errorf("lock provider payment: %w", err)
+	if _, err := tx.ExecContext(ctx, `UPDATE provider_payments SET status = 'paid', updated_at = now() WHERE id = $1 AND status = 'pending'`, paymentID); err != nil {
+		return "", fmt.Errorf("mark provider payment paid: %w", err)
 	}
-	if payment.Status == "settled" {
-		if err := tx.Commit(); err != nil {
-			return providerPayment{}, fmt.Errorf("commit existing provider settlement: %w", err)
-		}
-		return payment, nil
+	var status string
+	if err := tx.QueryRowContext(ctx, `SELECT status FROM provider_payments WHERE id = $1`, paymentID).Scan(&status); err != nil {
+		return "", fmt.Errorf("read paid provider payment: %w", err)
 	}
-	if payment.Status != "pending" {
-		return providerPayment{}, errors.New("invalid provider payment status")
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE provider_payments SET status = 'settling' WHERE id = $1 AND status = 'pending'`, payment.ID); err != nil {
-		return providerPayment{}, fmt.Errorf("reserve provider settlement: %w", err)
-	}
-	transferID, err := ledger.PostTransferTx(ctx, tx, payment.FromAccountID, payment.ToAccountID, payment.AmountTambala)
-	if err != nil {
-		return providerPayment{}, err
-	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE provider_payments SET status = 'settled', transfer_id = $2, updated_at = now()
-		WHERE id = $1 AND status = 'pending'`, payment.ID, transferID); err != nil {
-		return providerPayment{}, fmt.Errorf("mark provider payment settled: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE idempotency_keys SET transfer_id = $2 WHERE key = (SELECT idempotency_key FROM provider_payments WHERE id = $1)`, payment.ID, transferID); err != nil {
-		return providerPayment{}, fmt.Errorf("save provider payment result: %w", err)
+	if status != "paid" && status != "settled" {
+		return "", errors.New("provider payment did not reach paid status")
 	}
 	if err := tx.Commit(); err != nil {
-		return providerPayment{}, fmt.Errorf("commit provider settlement: %w", err)
+		return "", fmt.Errorf("commit provider payment state: %w", err)
 	}
-	payment.Status = "settled"
-	payment.TransferID = sql.NullString{String: transferID, Valid: true}
-	return payment, nil
+	return status, nil
 }
 
 func newPaymentID() (string, error) {
@@ -390,7 +372,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status := http.StatusCreated
-	if response.Status == "pending" {
+	if response.Status == "pending" || response.Status == "paid" {
 		status = http.StatusAccepted
 	} else if replay {
 		status = http.StatusOK
