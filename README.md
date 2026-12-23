@@ -87,6 +87,19 @@ Example person-to-person request:
 }
 ```
 
+## EMV merchant QR payloads
+
+`internal/qr` builds and parses EMV Merchant-Presented Mode TLV payloads for
+Pay265 merchant and personal recipients. It uses MWK (numeric currency code
+454), country `MW`, and validates the final CRC-16/CCITT-FALSE field. These
+payload strings are the contents carried inside a QR symbol.
+
+Run the QR test vectors with:
+
+```sh
+go test ./internal/qr
+```
+
 ## Layout
 
 ```text
