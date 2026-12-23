@@ -76,7 +76,7 @@ func main() {
 	}
 	mux.HandleFunc("POST /users", registrationHandler.Register)
 	mux.HandleFunc("POST /users/{id}/verify", registrationHandler.Verify)
-	mux.Handle("/admin/", adminapi.NewHandler(db, os.Getenv("ADMIN_API_TOKEN"), os.Getenv("ADMIN_API_OTP"), os.Getenv("ADMIN_ACTOR_ID")))
+	mux.Handle("/api/admin/", adminapi.NewHandler(db, os.Getenv("ADMIN_API_TOKEN"), os.Getenv("ADMIN_API_OTP"), os.Getenv("ADMIN_ACTOR_ID")))
 
 	server := &http.Server{
 		Addr:              addr,

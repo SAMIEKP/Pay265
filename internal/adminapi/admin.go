@@ -21,14 +21,14 @@ func NewHandler(db *sql.DB, token, otp, actor string) http.Handler {
 		h.Actor = "demo-admin"
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /admin/transactions", h.transactions)
-	mux.HandleFunc("GET /admin/merchants", h.merchants)
-	mux.HandleFunc("PATCH /admin/merchants/{code}/status", h.merchantStatus)
-	mux.HandleFunc("GET /admin/balances", h.balances)
-	mux.HandleFunc("GET /admin/ledger/check", h.ledgerCheck)
-	mux.HandleFunc("GET /admin/disputes", h.disputes)
-	mux.HandleFunc("GET /admin/audit", h.auditLog)
-	mux.HandleFunc("PATCH /admin/disputes/{id}", h.resolveDispute)
+	mux.HandleFunc("GET /api/admin/transactions", h.transactions)
+	mux.HandleFunc("GET /api/admin/merchants", h.merchants)
+	mux.HandleFunc("PATCH /api/admin/merchants/{code}/status", h.merchantStatus)
+	mux.HandleFunc("GET /api/admin/balances", h.balances)
+	mux.HandleFunc("GET /api/admin/ledger/check", h.ledgerCheck)
+	mux.HandleFunc("GET /api/admin/disputes", h.disputes)
+	mux.HandleFunc("GET /api/admin/audit", h.auditLog)
+	mux.HandleFunc("PATCH /api/admin/disputes/{id}", h.resolveDispute)
 	return h.authorize(mux)
 }
 
