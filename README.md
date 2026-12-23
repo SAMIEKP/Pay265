@@ -48,12 +48,34 @@ Run the ledger tests with:
 go test ./...
 ```
 
+## Fictional demo seed
+
+With the Compose services running, apply the migrations and seed the fictional
+users, merchants, Airtel/Mpamba/bank wallets, and platform float account:
+
+```sh
+docker compose run --rm --entrypoint /usr/local/bin/pay265-seed api
+```
+
+The seed command is repeatable and upserts the same fixed demo records. To
+clear all application rows and reseed the local demo database:
+
+```sh
+docker compose run --rm --entrypoint /usr/local/bin/pay265-seed api -reset
+```
+
+`-reset` truncates the accounts table and all related application tables via
+foreign key cascade. Use it only for the local demo database.
+
 ## Layout
 
 ```text
 cmd/api/          HTTP service entry point
+cmd/seed/         Repeatable fictional demo data seed command
+internal/ledger/  Ledger schema, migrations, transfer, and check
+internal/seed/    Fictional users, merchants, and wallets
 docker-compose.yml Postgres and API development services
-Dockerfile        API container build
+Dockerfile        API and seed command container build
 go.mod            Go module definition
 ```
 
