@@ -16,6 +16,7 @@ var (
 	ErrInvalidTransfer     = errors.New("invalid transfer")
 	ErrInsufficientBalance = errors.New("insufficient balance")
 	ErrAccountNotFound     = errors.New("account not found")
+	ErrAccountInactive     = errors.New("account inactive")
 	ErrUnbalancedLedger    = errors.New("ledger contains unbalanced transfers")
 )
 
@@ -84,14 +85,29 @@ func PostTransfer(ctx context.Context, db *sql.DB, fromAccountID, toAccountID st
 		return "", ErrInvalidTransfer
 	}
 
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", fmt.Errorf("begin transfer: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	transferID, err := PostTransferTx(ctx, tx, fromAccountID, toAccountID, amountTambala)
+	if err != nil {
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", fmt.Errorf("commit transfer: %w", err)
+	}
+	return transferID, nil
+}
+
+// PostTransferTx records equal debit and credit entries in a caller-owned transaction.
+func PostTransferTx(ctx context.Context, tx *sql.Tx, fromAccountID, toAccountID string, amountTambala int64) (string, error) {
+	if fromAccountID == "" || toAccountID == "" || fromAccountID == toAccountID || amountTambala <= 0 {
+		return "", ErrInvalidTransfer
+	}
 
 	rows, err := tx.QueryContext(ctx, `
-		SELECT id FROM accounts
+		SELECT id, status FROM accounts
 		WHERE id IN ($1, $2)
 		ORDER BY id
 		FOR UPDATE`, fromAccountID, toAccountID)
@@ -99,13 +115,16 @@ func PostTransfer(ctx context.Context, db *sql.DB, fromAccountID, toAccountID st
 		return "", fmt.Errorf("lock transfer accounts: %w", err)
 	}
 	locked := 0
+	inactive := false
 	for rows.Next() {
 		locked++
 		var id string
-		if err := rows.Scan(&id); err != nil {
+		var status string
+		if err := rows.Scan(&id, &status); err != nil {
 			_ = rows.Close()
 			return "", fmt.Errorf("read locked account: %w", err)
 		}
+		inactive = inactive || status != "active"
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -116,6 +135,9 @@ func PostTransfer(ctx context.Context, db *sql.DB, fromAccountID, toAccountID st
 	}
 	if locked != 2 {
 		return "", ErrAccountNotFound
+	}
+	if inactive {
+		return "", ErrAccountInactive
 	}
 
 	var balance int64
@@ -141,9 +163,6 @@ func PostTransfer(ctx context.Context, db *sql.DB, fromAccountID, toAccountID st
 		INSERT INTO ledger_entries (transfer_id, account_id, entry_type, amount_tambala)
 		VALUES ($1, $2, 'debit', $4), ($1, $3, 'credit', $4)`, transferID, fromAccountID, toAccountID, amountTambala); err != nil {
 		return "", fmt.Errorf("insert ledger entries: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return "", fmt.Errorf("commit transfer: %w", err)
 	}
 	return transferID, nil
 }

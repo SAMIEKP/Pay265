@@ -31,12 +31,12 @@ func newMockDB(t *testing.T) (*sql.DB, sqlmock.Sqlmock) {
 }
 
 func expectAccountsLocked(mock sqlmock.Sqlmock) {
-	mock.ExpectQuery(`SELECT id FROM accounts
+	mock.ExpectQuery(`SELECT id, status FROM accounts
 		WHERE id IN ($1, $2)
 		ORDER BY id
 		FOR UPDATE`).
 		WithArgs(fromID, toID).
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(fromID).AddRow(toID))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(fromID, "active").AddRow(toID, "active"))
 }
 
 func expectBalance(mock sqlmock.Sqlmock, balance int64) {
