@@ -1,0 +1,21 @@
+# Environment and local secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Go build outputs
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+
+# Local tooling and editor files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
