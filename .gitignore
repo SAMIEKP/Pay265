@@ -11,6 +11,8 @@
 .cache/
 /bin/
 /dist/
+/reports/*
+!/reports/.gitkeep
 *.exe
 *.test
 *.out

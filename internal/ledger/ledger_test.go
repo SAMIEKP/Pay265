@@ -41,7 +41,7 @@ func expectAccountsLocked(mock sqlmock.Sqlmock) {
 
 func expectBalance(mock sqlmock.Sqlmock, balance int64) {
 	mock.ExpectQuery(`SELECT COALESCE(SUM(CASE WHEN entry_type = 'credit' THEN amount_tambala ELSE -amount_tambala END), 0)
-		- COALESCE((SELECT SUM(amount_tambala) FROM provider_payments WHERE from_account_id = $1 AND status = 'pending'), 0)
+		- COALESCE((SELECT SUM(amount_tambala) FROM provider_payments WHERE from_account_id = $1 AND status IN ('pending', 'paid')), 0)
 		FROM ledger_entries WHERE account_id = $1`).
 		WithArgs(fromID).
 		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(balance))
