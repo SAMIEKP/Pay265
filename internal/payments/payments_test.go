@@ -184,6 +184,38 @@ func TestMerchantPaymentPostsToActiveMerchant(t *testing.T) {
 	}
 }
 
+func TestSuspendedMerchantPaymentIsRejected(t *testing.T) {
+	db, mock := newPaymentMock(t)
+	request := Request{Type: "merchant", FromAccountID: fromID, MerchantCode: "DEMO-M265-001", AmountTambala: 500}
+	hash, err := hashRequest(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mock.ExpectBegin()
+	mock.ExpectExec("INSERT INTO idempotency_keys").
+		WithArgs("suspended-merchant-key", hash[:]).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery("FROM merchants m JOIN accounts a").
+		WithArgs(request.MerchantCode).
+		WillReturnRows(sqlmock.NewRows([]string{"account_id", "merchant_status", "account_status"}).AddRow(merchantID, "suspended", "active"))
+	mock.ExpectRollback()
+
+	body, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("POST", "/payments", bytes.NewReader(body))
+	req.Header.Set("Idempotency-Key", "suspended-merchant-key")
+	response := httptest.NewRecorder()
+	NewHandler(db).ServeHTTP(response, req)
+	if response.Code != 422 {
+		t.Fatalf("got HTTP %d, want 422: %s", response.Code, response.Body.String())
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestHandlerRejectsInactiveAccount(t *testing.T) {
 	db, mock := newPaymentMock(t)
 	request := Request{Type: "p2p", FromAccountID: fromID, RecipientAccountID: toID, AmountTambala: 250}

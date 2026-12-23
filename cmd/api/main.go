@@ -10,6 +10,7 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"pay265/internal/ledger"
+	"pay265/internal/merchants"
 	"pay265/internal/payments"
 )
 
@@ -43,6 +44,8 @@ func main() {
 		_, _ = w.Write([]byte("OK\n"))
 	})
 	mux.Handle("POST /payments", payments.NewHandler(db))
+	mux.Handle("POST /merchants", merchants.NewCreateHandler(db))
+	mux.Handle("GET /merchants/{code}/qr", merchants.NewQRHandler(db))
 
 	server := &http.Server{
 		Addr:              addr,
