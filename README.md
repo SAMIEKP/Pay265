@@ -108,12 +108,29 @@ for that merchant. Pending and suspended merchants cannot receive payments;
 only active merchants can. Registry statuses are `pending`, `active`, and
 `suspended`.
 
+## User registration and verification
+
+`POST /users` accepts `phone` and `full_name`, creates an inactive account in
+`pending` verification status, and sends a simulated OTP. The response never
+contains the OTP and masks the phone number. `POST /users/{id}/verify` accepts `{ "otp": "......" }`;
+verification also compares the registered name with the fake provider lookup.
+Successful verification activates the account. Three OTP or provider-name
+failures set the status to `needs_review`.
+
+For local Compose use, copy `.env.example` to `.env`, set a private
+`OTP_HMAC_KEY` of at least 32 bytes and a six-digit `SIMULATED_OTP_CODE`, then
+start the services. The simulated delivery provider keeps the code in memory;
+it does not log or return it. Fictional provider lookup records include
+`+265000000003` / `Fictional Test User` and `+265000000004` /
+`Fictional Review User`.
+
 ## Layout
 
 ```text
 cmd/api/          HTTP service entry point
 cmd/seed/         Repeatable fictional demo data seed command
 internal/ledger/  Ledger schema, migrations, transfer, and check
+internal/registration/ Simulated OTP and name verification
 internal/seed/    Fictional users, merchants, and wallets
 docker-compose.yml Postgres and API development services
 Dockerfile        API and seed command container build
@@ -126,8 +143,8 @@ go.mod            Go module definition
 2. Ledger schema and tests that verify debits equal credits (complete).
 3. Payments endpoint with idempotency for merchant and person-to-person payments (complete).
 4. QR generation, parsing, and CRC validation (complete).
-5. Merchant registry, user registration, and fake verification (current).
-6. Simulated wallets, settlement, and reconciliation.
+5. Merchant registry, user registration, and fake verification (complete).
+6. Simulated wallets, settlement, and reconciliation (current).
 7. Refunds, reversals, merchant debt, and disputes.
 8. USSD simulator and admin dashboard.
 9. Flutter app screens.
