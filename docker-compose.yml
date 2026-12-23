@@ -8,6 +8,9 @@ services:
       DATABASE_URL: "postgres://pay265@db:5432/pay265?sslmode=disable"
       OTP_HMAC_KEY: "${OTP_HMAC_KEY:-}"
       SIMULATED_OTP_CODE: "${SIMULATED_OTP_CODE:-}"
+      MOCK_PROVIDER_DELAY_MS: "${MOCK_PROVIDER_DELAY_MS:-0}"
+      MOCK_PROVIDER_TIMEOUTS: "${MOCK_PROVIDER_TIMEOUTS:-0}"
+      MOCK_PROVIDER_FAILURES: "${MOCK_PROVIDER_FAILURES:-0}"
     depends_on:
       db:
         condition: service_healthy

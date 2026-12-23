@@ -76,6 +76,13 @@ integer `amount_tambala` values. Merchant payments use `type: "merchant"` and
 and request returns the original transfer result; reusing a key with a
 different request returns HTTP 409.
 
+An optional `provider` field selects `airtel`, `mpamba`, or `bank`. Provider
+payments return HTTP 202 with `status: "pending"` when a call times out or
+fails. Retry the same request with the same idempotency key; once the provider
+confirms it, the service settles one ledger transfer. Compose can simulate
+delay and responses with `MOCK_PROVIDER_DELAY_MS`, `MOCK_PROVIDER_TIMEOUTS`,
+and `MOCK_PROVIDER_FAILURES`.
+
 Example person-to-person request:
 
 ```json
@@ -131,6 +138,7 @@ cmd/api/          HTTP service entry point
 cmd/seed/         Repeatable fictional demo data seed command
 internal/ledger/  Ledger schema, migrations, transfer, and check
 internal/registration/ Simulated OTP and name verification
+internal/providers/ Mock Airtel, Mpamba, and bank payment rails
 internal/seed/    Fictional users, merchants, and wallets
 docker-compose.yml Postgres and API development services
 Dockerfile        API and seed command container build
