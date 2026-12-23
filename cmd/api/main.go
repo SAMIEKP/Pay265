@@ -12,6 +12,7 @@ import (
 	"pay265/internal/ledger"
 	"pay265/internal/merchants"
 	"pay265/internal/payments"
+	"pay265/internal/registration"
 )
 
 func main() {
@@ -46,6 +47,17 @@ func main() {
 	mux.Handle("POST /payments", payments.NewHandler(db))
 	mux.Handle("POST /merchants", merchants.NewCreateHandler(db))
 	mux.Handle("GET /merchants/{code}/qr", merchants.NewQRHandler(db))
+	registrationHandler := registration.NewHandler(registration.Service{
+		DB:      db,
+		OTP:     registration.NewFakeOTPDelivery(),
+		Names:   registration.FakeNameLookup{Records: map[string]string{"+265000000003": "Fictional Test User", "+265000000004": "Fictional Review User"}},
+		HMACKey: []byte(os.Getenv("OTP_HMAC_KEY")),
+	})
+	if code := os.Getenv("SIMULATED_OTP_CODE"); code != "" {
+		registrationHandler.Service.Generate = func() (string, error) { return code, nil }
+	}
+	mux.HandleFunc("POST /users", registrationHandler.Register)
+	mux.HandleFunc("POST /users/{id}/verify", registrationHandler.Verify)
 
 	server := &http.Server{
 		Addr:              addr,
