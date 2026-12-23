@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111c2d">
+  <title>Pay265 · Admin overview</title>
+  <link rel="stylesheet" href="/admin/css/styles.css">
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="/admin/" aria-label="Pay265 admin home"><span class="brand-mark">p</span><span>pay<span class="brand-accent">265</span><small>CONTROL ROOM</small></span></a>
+    <nav aria-label="Dashboard sections">
+      <a class="nav-link active" href="#overview"><span>◫</span> Overview</a>
+      <a class="nav-link" href="#transactions"><span>↗</span> Transactions</a>
+      <a class="nav-link" href="#merchants"><span>⌂</span> Merchants</a>
+      <a class="nav-link" href="#integrity"><span>◎</span> Ledger health</a>
+    </nav>
+    <div class="sidebar-foot"><span class="live-dot"></span> DEMO ENVIRONMENT <small>MW · TAMBALA</small></div>
+  </aside>
+
+  <main class="main-shell">
+    <header class="topbar"><div><p class="eyebrow">PAYMENTS OPERATIONS</p><h1>Overview</h1></div><div class="topbar-meta"><span class="today" id="today"></span><span class="avatar">A</span><span class="admin-label">Demo admin</span></div></header>
+    <section class="auth-strip" aria-label="Admin access"><div class="auth-copy"><span class="lock-icon">⌑</span><div><strong>Admin access</strong><small>Token and second factor are sent only with API requests.</small></div></div><form id="auth-form" autocomplete="off"><label class="sr-only" for="admin-token">Admin bearer token</label><input id="admin-token" type="password" placeholder="Admin token" autocomplete="off" required><label class="sr-only" for="admin-otp">One time code</label><input id="admin-otp" type="password" placeholder="Second factor" inputmode="numeric" autocomplete="one-time-code" required><button class="button button-dark" type="submit">Connect</button></form></section>
+    <div id="message" class="message" role="status" aria-live="polite"></div>
+
+    <section id="overview" class="section-block">
+      <div class="section-heading"><div><p class="eyebrow">AT A GLANCE</p><h2>Platform summary</h2></div><button class="button button-quiet" id="refresh-button" type="button">↻ <span>Refresh</span></button></div>
+      <div class="summary-grid">
+        <article class="summary-card card-volume"><div class="card-top"><span class="card-label">Total payment volume</span><span class="card-icon">MWK</span></div><strong class="metric" id="volume">—</strong><span class="card-note">Recorded ledger transfers</span></article>
+        <article class="summary-card"><div class="card-top"><span class="card-label">Transactions</span><span class="card-icon icon-blue">↗</span></div><strong class="metric" id="transaction-count">—</strong><span class="card-note">All recorded transfers</span></article>
+        <article class="summary-card"><div class="card-top"><span class="card-label">Active merchants</span><span class="card-icon icon-green">⌂</span></div><strong class="metric" id="merchant-count">—</strong><span class="card-note" id="merchant-subtitle">Registry status</span></article>
+        <article class="summary-card"><div class="card-top"><span class="card-label">Open disputes</span><span class="card-icon icon-amber">!</span></div><strong class="metric" id="dispute-count">—</strong><span class="card-note">Awaiting a decision</span></article>
+      </div>
+    </section>
+
+    <section class="content-grid">
+      <article class="panel alerts-panel"><div class="panel-heading"><div><p class="eyebrow">NEEDS ATTENTION</p><h2>Alerts</h2></div><span id="alert-count" class="count-pill">—</span></div><div id="alerts" class="alerts-list"><p class="empty-state">Connect to load platform alerts.</p></div></article>
+      <article class="panel integrity-panel" id="integrity"><div class="panel-heading"><div><p class="eyebrow">DOUBLE-ENTRY BOOKS</p><h2>Ledger integrity</h2></div><span class="integrity-symbol">◎</span></div><p class="integrity-copy">Run a live check that debit and credit totals match across all transfers.</p><div id="ledger-result" class="ledger-result"><span class="result-dot"></span><span>Check not run</span></div><button id="ledger-check" class="button button-primary" type="button">Run ledger check <span>→</span></button></article>
+    </section>
+
+    <section id="transactions" class="panel table-panel section-block"><div class="panel-heading"><div><p class="eyebrow">LATEST ACTIVITY</p><h2>Recent transactions</h2></div><span class="table-caption">Latest 200 transfers</span></div><div class="table-wrap"><table><thead><tr><th>Transfer</th><th>From</th><th>To</th><th>Amount</th><th>Recorded</th></tr></thead><tbody id="transactions-body"><tr><td colspan="5" class="empty-state">Connect to load transactions.</td></tr></tbody></table></div></section>
+
+    <section id="merchants" class="panel table-panel section-block"><div class="panel-heading"><div><p class="eyebrow">MERCHANT NETWORK</p><h2>Merchants</h2></div><span class="table-caption">Suspend or reactivate access</span></div><div class="table-wrap"><table><thead><tr><th>Merchant</th><th>Code</th><th>Account</th><th>Status</th><th class="align-right">Action</th></tr></thead><tbody id="merchants-body"><tr><td colspan="5" class="empty-state">Connect to load merchants.</td></tr></tbody></table></div></section>
+    <footer>Pay265 Admin <span>·</span> Fictional demo data only <span class="footer-right">Admin actions are recorded in the audit log.</span></footer>
+  </main>
+  <script type="module" src="/admin/js/dashboard.js"></script>
+  <script type="module" src="/admin/js/merchants.js"></script>
+  <script type="module" src="/admin/js/ledger.js"></script>
+</body>
+</html>
