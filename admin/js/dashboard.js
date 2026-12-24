@@ -13,8 +13,8 @@ function cell(row, text, className = "") { const td = document.createElement("td
 
 function renderTransactions(transactions) {
   const body = byId("transactions-body"); body.replaceChildren();
-  if (!transactions.length) { const row = document.createElement("tr"); const td = cell(row, "No transfers recorded yet.", "empty-state"); td.colSpan = 5; body.append(row); return; }
-  for (const item of transactions) { const row = document.createElement("tr"); cell(row, shortID(item.id), "id-cell"); cell(row, shortID(item.from_account_id), "id-cell"); cell(row, shortID(item.to_account_id), "id-cell"); cell(row, money(item.amount_tambala), "amount-cell"); cell(row, dateTime(item.created_at)); body.append(row); }
+  if (!transactions.length) { const row = document.createElement("tr"); const td = cell(row, "No transfers recorded yet.", "empty-state"); td.colSpan = 6; body.append(row); return; }
+  for (const item of transactions) { const row = document.createElement("tr"); cell(row, item.id, "id-cell"); cell(row, item.sender_name); cell(row, shortID(item.from_account_id), "id-cell"); cell(row, shortID(item.to_account_id), "id-cell"); cell(row, money(item.amount_tambala), "amount-cell"); cell(row, dateTime(item.created_at)); body.append(row); }
 }
 
 function renderMerchants(merchants) {

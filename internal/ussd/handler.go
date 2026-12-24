@@ -19,8 +19,36 @@ func NewHandler(db *sql.DB) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/ussd/accounts/{id}/balance", h.balance)
 	mux.HandleFunc("GET /api/ussd/accounts/{id}/transactions", h.transactions)
+	mux.HandleFunc("GET /api/ussd/merchants/{code}", h.merchant)
 	mux.HandleFunc("POST /api/ussd/problems", h.problem)
 	return mux
+}
+
+func (h Handler) merchant(w http.ResponseWriter, r *http.Request) {
+	if h.DB == nil {
+		ussdJSON(w, 503, map[string]string{"error": "USSD data is unavailable"})
+		return
+	}
+	var merchant struct {
+		Code   string `json:"merchant_code"`
+		Name   string `json:"name"`
+		Status string `json:"status"`
+	}
+	err := h.DB.QueryRowContext(r.Context(), `SELECT merchant_code,display_name,status FROM merchants WHERE merchant_code=$1`, r.PathValue("code")).
+		Scan(&merchant.Code, &merchant.Name, &merchant.Status)
+	if errors.Is(err, sql.ErrNoRows) {
+		ussdJSON(w, 404, map[string]string{"error": "merchant not found"})
+		return
+	}
+	if err != nil {
+		ussdJSON(w, 500, map[string]string{"error": "merchant unavailable"})
+		return
+	}
+	if merchant.Status != "active" {
+		ussdJSON(w, 409, map[string]string{"error": "merchant is not available for payments"})
+		return
+	}
+	ussdJSON(w, 200, merchant)
 }
 
 func (h Handler) balance(w http.ResponseWriter, r *http.Request) {
@@ -49,7 +77,7 @@ func (h Handler) transactions(w http.ResponseWriter, r *http.Request) {
 		ussdJSON(w, 503, map[string]string{"error": "USSD data is unavailable"})
 		return
 	}
-	rows, err := h.DB.QueryContext(r.Context(), `SELECT t.id,CASE WHEN t.from_account_id=$1 THEN 'sent' ELSE 'received' END,t.amount_tambala,t.created_at FROM transfers t WHERE t.from_account_id=$1 OR t.to_account_id=$1 ORDER BY t.created_at DESC LIMIT 10`, r.PathValue("id"))
+	rows, err := h.DB.QueryContext(r.Context(), `SELECT t.id,CASE WHEN t.from_account_id=$1 THEN 'sent' ELSE 'received' END,COALESCE(NULLIF(u.full_name,''),NULLIF(sender.display_name,''),'Unknown sender'),t.amount_tambala,t.created_at FROM transfers t JOIN accounts sender ON sender.id=t.from_account_id LEFT JOIN users u ON u.account_id=sender.id WHERE t.from_account_id=$1 OR t.to_account_id=$1 ORDER BY t.created_at DESC LIMIT 10`, r.PathValue("id"))
 	if err != nil {
 		ussdJSON(w, 500, map[string]string{"error": "history unavailable"})
 		return
@@ -58,13 +86,14 @@ func (h Handler) transactions(w http.ResponseWriter, r *http.Request) {
 	type item struct {
 		ID            string    `json:"id"`
 		Direction     string    `json:"direction"`
+		SenderName    string    `json:"sender_name"`
 		AmountTambala int64     `json:"amount_tambala"`
 		CreatedAt     time.Time `json:"created_at"`
 	}
 	items := []item{}
 	for rows.Next() {
 		var value item
-		if err := rows.Scan(&value.ID, &value.Direction, &value.AmountTambala, &value.CreatedAt); err != nil {
+		if err := rows.Scan(&value.ID, &value.Direction, &value.SenderName, &value.AmountTambala, &value.CreatedAt); err != nil {
 			ussdJSON(w, 500, map[string]string{"error": "history unavailable"})
 			return
 		}
