@@ -8,6 +8,32 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 )
 
+func TestReconcileMatchesProviderReport(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	mock.ExpectQuery("SELECT provider, amount_tambala, status, transfer_id FROM provider_payments").
+		WithArgs("pay-1").WillReturnRows(sqlmock.NewRows([]string{"provider", "amount_tambala", "status", "transfer_id"}).AddRow("airtel", int64(500), "settled", "transfer-1"))
+	mock.ExpectQuery("FROM ledger_entries WHERE transfer_id = \\$1").
+		WithArgs("transfer-1").WillReturnRows(sqlmock.NewRows([]string{"debits", "credits"}).AddRow(int64(500), int64(500)))
+	mock.ExpectQuery("SELECT id FROM provider_payments WHERE status = 'settled'").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("pay-1"))
+
+	result, err := Reconcile(context.Background(), db, strings.NewReader("payment_id,provider,amount_tambala\npay-1,airtel,500\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Matched != 1 || len(result.Mismatches) != 0 {
+		t.Fatalf("reconciliation result %+v; want one match and no mismatches", result)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestReconcileDetectsAlteredProviderAmount(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {

@@ -85,7 +85,8 @@ can simulate delay and responses with `MOCK_PROVIDER_DELAY_MS`,
 `MOCK_PROVIDER_TIMEOUTS`, and `MOCK_PROVIDER_FAILURES`.
 
 Run the morning settlement job to post each paid provider payment to the
-ledger exactly once:
+ledger exactly once and automatically reverse pending P2P reversal requests
+that have passed their 72-hour response window:
 
 ```sh
 docker compose run --rm --entrypoint /usr/local/bin/pay265-settlement api

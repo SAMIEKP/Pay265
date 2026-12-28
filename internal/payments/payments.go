@@ -16,6 +16,7 @@ import (
 	"pay265/internal/ledger"
 	"pay265/internal/pins"
 	"pay265/internal/providers"
+	"pay265/internal/refunds"
 )
 
 var (
@@ -156,6 +157,11 @@ func (s Service) Create(ctx context.Context, key string, request Request) (Respo
 	transferID, err := ledger.PostTransferTx(ctx, tx, request.FromAccountID, toAccountID, request.AmountTambala)
 	if err != nil {
 		return Response{}, false, err
+	}
+	if request.Type == "merchant" {
+		if err := refunds.CollectMerchantRefundDebtTx(ctx, tx, toAccountID, request.AmountTambala); err != nil {
+			return Response{}, false, err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE idempotency_keys SET transfer_id = $2 WHERE key = $1`, key, transferID); err != nil {

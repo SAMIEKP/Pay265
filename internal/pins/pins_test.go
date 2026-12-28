@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"golang.org/x/crypto/bcrypt"
 )
 
 func TestFiveWrongPINAttemptsLockAccountDevice(t *testing.T) {
@@ -41,5 +42,54 @@ func TestFiveWrongPINAttemptsLockAccountDevice(t *testing.T) {
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLockedAccountDeviceCannotTryPINAgain(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	mock.ExpectBegin()
+	mock.ExpectExec("INSERT INTO ussd_pin_attempts").
+		WithArgs("10000000-0000-4000-8000-000000000001", "device-12345678").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery("SELECT failed_attempts,window_started_at,locked_until").
+		WithArgs("10000000-0000-4000-8000-000000000001", "device-12345678").
+		WillReturnRows(sqlmock.NewRows([]string{"failed_attempts", "window_started_at", "locked_until"}).
+			AddRow(5, now.Add(-time.Minute), now.Add(15*time.Minute)))
+	mock.ExpectRollback()
+
+	err = (Service{DB: db, Now: func() time.Time { return now }}).
+		Verify(context.Background(), "10000000-0000-4000-8000-000000000001", "device-12345678", "1234")
+	if !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("locked verification returned %v, want ErrRateLimited", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHashStoresBcryptHashInsteadOfPIN(t *testing.T) {
+	const pin = "4826"
+	first, err := Hash(pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := Hash(pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(first) == pin || string(second) == pin || string(first) == string(second) {
+		t.Fatal("PIN hashes should be salted bcrypt hashes, not the PIN or a repeated hash")
+	}
+	if err := bcrypt.CompareHashAndPassword(first, []byte(pin)); err != nil {
+		t.Fatalf("bcrypt hash did not verify the PIN: %v", err)
+	}
+	if _, err := Hash("12"); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("invalid PIN returned %v, want ErrInvalidRequest", err)
 	}
 }

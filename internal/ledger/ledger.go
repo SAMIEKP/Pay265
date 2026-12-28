@@ -56,8 +56,7 @@ func ApplyMigrations(ctx context.Context, db *sql.DB) error {
 		if err != nil {
 			return fmt.Errorf("begin migration %s: %w", version, err)
 		}
-		for _, statement := range strings.Split(string(sqlText), ";") {
-			statement = strings.TrimSpace(statement)
+		for _, statement := range splitSQLStatements(string(sqlText)) {
 			if statement == "" {
 				continue
 			}
@@ -77,6 +76,93 @@ func ApplyMigrations(ctx context.Context, db *sql.DB) error {
 		}
 	}
 	return nil
+}
+
+func splitSQLStatements(sqlText string) []string {
+	var statements []string
+	statementStart := 0
+	for i := 0; i < len(sqlText); {
+		switch {
+		case sqlText[i] == '\'' || sqlText[i] == '"':
+			quote := sqlText[i]
+			i++
+			for i < len(sqlText) {
+				if sqlText[i] == '\\' && quote == '\'' {
+					i += 2
+					continue
+				}
+				if sqlText[i] == quote {
+					if i+1 < len(sqlText) && sqlText[i+1] == quote {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+		case strings.HasPrefix(sqlText[i:], "--"):
+			if end := strings.IndexByte(sqlText[i:], '\n'); end >= 0 {
+				i += end + 1
+			} else {
+				i = len(sqlText)
+			}
+		case strings.HasPrefix(sqlText[i:], "/*"):
+			if end := strings.Index(sqlText[i+2:], "*/"); end >= 0 {
+				i += end + 4
+			} else {
+				i = len(sqlText)
+			}
+		case sqlText[i] == '$':
+			if end := dollarQuoteEnd(sqlText, i); end > i {
+				i = end
+			} else {
+				i++
+			}
+		case sqlText[i] == ';':
+			if statement := strings.TrimSpace(sqlText[statementStart:i]); statement != "" {
+				statements = append(statements, statement)
+			}
+			i++
+			statementStart = i
+		default:
+			i++
+		}
+	}
+	if statement := strings.TrimSpace(sqlText[statementStart:]); statement != "" {
+		statements = append(statements, statement)
+	}
+	return statements
+}
+
+func dollarQuoteEnd(sqlText string, start int) int {
+	i := start + 1
+	if i < len(sqlText) && sqlText[i] != '$' {
+		if !isSQLIdentifierStart(sqlText[i]) {
+			return start
+		}
+		i++
+		for i < len(sqlText) && isSQLIdentifierContinue(sqlText[i]) {
+			i++
+		}
+	}
+	if i >= len(sqlText) || sqlText[i] != '$' {
+		return start
+	}
+	delimiter := sqlText[start : i+1]
+	end := strings.Index(sqlText[i+1:], delimiter)
+	if end < 0 {
+		return len(sqlText)
+	}
+	return i + 1 + end + len(delimiter)
+}
+
+func isSQLIdentifierStart(char byte) bool {
+	return char == '_' || char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z'
+}
+
+func isSQLIdentifierContinue(char byte) bool {
+	return isSQLIdentifierStart(char) || char >= '0' && char <= '9'
 }
 
 // PostTransfer atomically records equal debit and credit entries in tambala.

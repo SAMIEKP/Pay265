@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"pay265/internal/ledger"
 )
@@ -17,6 +18,8 @@ var (
 	ErrNotAuthorized  = errors.New("actor cannot decide this reversal")
 	ErrRefundLimit    = errors.New("refund exceeds the remaining original payment")
 )
+
+const reversalTimeout = 72 * time.Hour
 
 type RefundResult struct {
 	RefundID              string   `json:"refund_id"`
@@ -143,6 +146,71 @@ func Refund(ctx context.Context, db *sql.DB, key, originalTransferID, merchantAc
 	return result, nil
 }
 
+// CollectMerchantRefundDebtTx applies a merchant's incoming payment to its
+// oldest outstanding refund debts, up to the amount of that incoming payment.
+func CollectMerchantRefundDebtTx(ctx context.Context, tx *sql.Tx, merchantAccountID string, incomingAmount int64) error {
+	if merchantAccountID == "" || incomingAmount <= 0 {
+		return ErrInvalidRequest
+	}
+	var accountType string
+	if err := tx.QueryRowContext(ctx, `SELECT account_type FROM accounts WHERE id = $1`, merchantAccountID).Scan(&accountType); err != nil {
+		return fmt.Errorf("read incoming payment recipient: %w", err)
+	}
+	if accountType != "merchant" {
+		return nil
+	}
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, platform_float_account_id, outstanding_tambala
+		FROM merchant_refund_debts
+		WHERE merchant_account_id = $1 AND outstanding_tambala > 0
+		ORDER BY created_at, id
+		FOR UPDATE`, merchantAccountID)
+	if err != nil {
+		return fmt.Errorf("read outstanding merchant refund debts: %w", err)
+	}
+	type debt struct {
+		id          string
+		floatID     string
+		outstanding int64
+	}
+	var debts []debt
+	for rows.Next() {
+		var item debt
+		if err := rows.Scan(&item.id, &item.floatID, &item.outstanding); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("read merchant refund debt: %w", err)
+		}
+		debts = append(debts, item)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate merchant refund debts: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close merchant refund debts: %w", err)
+	}
+
+	remainingIncoming := incomingAmount
+	for _, item := range debts {
+		collection := min(item.outstanding, remainingIncoming)
+		if collection == 0 {
+			break
+		}
+		if _, err := ledger.PostTransferTx(ctx, tx, merchantAccountID, item.floatID, collection); err != nil {
+			return fmt.Errorf("collect merchant refund debt: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE merchant_refund_debts
+			SET outstanding_tambala = outstanding_tambala - $2
+			WHERE id = $1`, item.id, collection); err != nil {
+			return fmt.Errorf("reduce merchant refund debt: %w", err)
+		}
+		remainingIncoming -= collection
+	}
+	return nil
+}
+
 type Reversal struct {
 	ID         string `json:"id"`
 	Status     string `json:"status"`
@@ -213,11 +281,22 @@ func DecideReversal(ctx context.Context, db *sql.DB, reversalID, actorAccountID,
 	defer func() { _ = tx.Rollback() }()
 	var sender, recipient, status string
 	var amount int64
-	if err := tx.QueryRowContext(ctx, `SELECT sender_account_id,recipient_account_id,status,amount_tambala FROM reversal_requests WHERE id=$1 FOR UPDATE`, reversalID).Scan(&sender, &recipient, &status, &amount); err != nil {
+	var createdAt time.Time
+	if err := tx.QueryRowContext(ctx, `SELECT sender_account_id,recipient_account_id,status,amount_tambala,created_at FROM reversal_requests WHERE id=$1 FOR UPDATE`, reversalID).Scan(&sender, &recipient, &status, &amount, &createdAt); err != nil {
 		return Reversal{}, err
 	}
 	if status != "pending" {
 		return Reversal{ID: reversalID, Status: status}, ErrInvalidRequest
+	}
+	if !time.Now().Before(createdAt.Add(reversalTimeout)) {
+		result, err := expireReversalTx(ctx, tx, reversalID, sender, recipient, amount)
+		if err != nil {
+			return Reversal{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return Reversal{}, err
+		}
+		return result, nil
 	}
 	if actorRole == "recipient" {
 		if actorAccountID != recipient {
@@ -239,11 +318,73 @@ func DecideReversal(ctx context.Context, db *sql.DB, reversalID, actorAccountID,
 			return Reversal{}, err
 		}
 		result.TransferID = transferID
+		if _, err := tx.ExecContext(ctx, `UPDATE reversal_requests SET transfer_id=$2 WHERE id=$1`, reversalID, transferID); err != nil {
+			return Reversal{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return Reversal{}, err
 	}
 	return result, nil
+}
+
+// ExpireReversals automatically returns held funds to the original sender
+// after the recipient has not responded for 72 hours.
+func ExpireReversals(ctx context.Context, db *sql.DB) (int, error) {
+	expired := 0
+	for {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return expired, fmt.Errorf("begin reversal expiry: %w", err)
+		}
+		var reversalID, sender, recipient string
+		var amount int64
+		err = tx.QueryRowContext(ctx, `
+			SELECT id, sender_account_id, recipient_account_id, amount_tambala
+			FROM reversal_requests
+			WHERE status = 'pending' AND created_at <= $1
+			ORDER BY created_at, id
+			LIMIT 1
+			FOR UPDATE SKIP LOCKED`, time.Now().Add(-reversalTimeout)).
+			Scan(&reversalID, &sender, &recipient, &amount)
+		if errors.Is(err, sql.ErrNoRows) {
+			if err := tx.Commit(); err != nil {
+				_ = tx.Rollback()
+				return expired, fmt.Errorf("commit empty reversal expiry: %w", err)
+			}
+			return expired, nil
+		}
+		if err != nil {
+			_ = tx.Rollback()
+			return expired, fmt.Errorf("select expired reversal: %w", err)
+		}
+		if _, err := expireReversalTx(ctx, tx, reversalID, sender, recipient, amount); err != nil {
+			_ = tx.Rollback()
+			return expired, err
+		}
+		if err := tx.Commit(); err != nil {
+			_ = tx.Rollback()
+			return expired, fmt.Errorf("commit expired reversal: %w", err)
+		}
+		expired++
+	}
+}
+
+func expireReversalTx(ctx context.Context, tx *sql.Tx, reversalID, sender, recipient string, amount int64) (Reversal, error) {
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE reversal_requests
+		SET status='expired', decided_by='system:timeout', decided_at=now()
+		WHERE id=$1 AND status='pending'`, reversalID); err != nil {
+		return Reversal{}, fmt.Errorf("mark reversal expired: %w", err)
+	}
+	transferID, err := ledger.PostTransferTx(ctx, tx, recipient, sender, amount)
+	if err != nil {
+		return Reversal{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE reversal_requests SET transfer_id=$2 WHERE id=$1`, reversalID, transferID); err != nil {
+		return Reversal{}, fmt.Errorf("record expired reversal transfer: %w", err)
+	}
+	return Reversal{ID: reversalID, Status: "expired", TransferID: transferID}, nil
 }
 
 func newID() string {

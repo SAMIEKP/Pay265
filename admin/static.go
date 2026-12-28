@@ -6,7 +6,7 @@ import (
 	"net/http"
 )
 
-//go:embed index.html css js
+//go:embed index.html transactions.html merchants.html ledger.html css js
 var files embed.FS
 
 func Handler() http.Handler {

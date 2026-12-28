@@ -54,6 +54,35 @@ func TestMockCanSimulateDelayFailureAndRequestTimeout(t *testing.T) {
 	}
 }
 
+func TestMockTimeoutBeforeChargeCanRetryOnce(t *testing.T) {
+	mock := NewMock(Options{TimeoutBeforeCharge: 1})
+
+	if err := mock.Charge(context.Background(), "payment-timeout-before-charge", 500); !errors.Is(err, ErrTimeout) {
+		t.Fatalf("first call returned %v, want timeout", err)
+	}
+	if mock.SuccessfulCharges() != 0 {
+		t.Fatalf("timeout moved money: got %d charges, want zero", mock.SuccessfulCharges())
+	}
+
+	if err := mock.Charge(context.Background(), "payment-timeout-before-charge", 500); err != nil {
+		t.Fatalf("retry returned %v, want success", err)
+	}
+	if mock.SuccessfulCharges() != 1 || mock.Attempts() != 2 {
+		t.Fatalf("charges=%d attempts=%d, want one charge over two attempts", mock.SuccessfulCharges(), mock.Attempts())
+	}
+}
+
+func TestMockFailureDoesNotMoveMoney(t *testing.T) {
+	mock := NewMock(Options{Failures: 1})
+
+	if err := mock.Charge(context.Background(), "payment-failure", 500); !errors.Is(err, ErrFailure) {
+		t.Fatalf("call returned %v, want provider failure", err)
+	}
+	if mock.SuccessfulCharges() != 0 || mock.Attempts() != 1 {
+		t.Fatalf("charges=%d attempts=%d, want zero charges over one failed attempt", mock.SuccessfulCharges(), mock.Attempts())
+	}
+}
+
 func TestMockRejectsChangedAmountForOperation(t *testing.T) {
 	mock := NewMock(Options{})
 	if err := mock.Charge(context.Background(), "stable-ref", 100); err != nil {

@@ -7,11 +7,13 @@ import (
 	"fmt"
 
 	"pay265/internal/ledger"
+	"pay265/internal/refunds"
 )
 
 type Result struct {
-	SettledPayments int   `json:"settled_payments"`
-	TotalTambala    int64 `json:"total_tambala"`
+	SettledPayments  int   `json:"settled_payments"`
+	TotalTambala     int64 `json:"total_tambala"`
+	ExpiredReversals int   `json:"expired_reversals"`
 }
 
 // Run settles all provider payments that have been paid by their provider.
@@ -19,6 +21,11 @@ type Result struct {
 // paid records available for the next scheduled run.
 func Run(ctx context.Context, db *sql.DB) (Result, error) {
 	var result Result
+	expired, err := refunds.ExpireReversals(ctx, db)
+	if err != nil {
+		return result, fmt.Errorf("expire unanswered reversals: %w", err)
+	}
+	result.ExpiredReversals = expired
 	for {
 		settled, amount, found, err := settleNext(ctx, db)
 		if err != nil {
@@ -65,6 +72,9 @@ func settleNext(ctx context.Context, db *sql.DB) (bool, int64, bool, error) {
 	}
 	transferID, err := ledger.PostTransferTx(ctx, tx, fromAccountID, toAccountID, amount)
 	if err != nil {
+		return false, 0, false, err
+	}
+	if err := refunds.CollectMerchantRefundDebtTx(ctx, tx, toAccountID, amount); err != nil {
 		return false, 0, false, err
 	}
 	if _, err := tx.ExecContext(ctx, `
