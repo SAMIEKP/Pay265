@@ -12,6 +12,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	adminui "pay265/admin"
 	"pay265/internal/adminapi"
+	"pay265/internal/cors"
 	"pay265/internal/ledger"
 	"pay265/internal/merchants"
 	"pay265/internal/payments"
@@ -94,7 +95,7 @@ func main() {
 
 	server := &http.Server{
 		Addr:              addr,
-		Handler:           mux,
+		Handler:           cors.Middleware(cors.AllowedOrigins(os.Getenv("CORS_ALLOWED_ORIGINS")), mux),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	log.Printf("Pay265 API listening on %s", addr)

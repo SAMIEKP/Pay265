@@ -38,6 +38,28 @@
   states can be tested.
 - Provider reports are generated files used to test reconciliation.
 
+## Customer app (app/)
+
+- React + TypeScript PWA built with Vite. Mobile-first, installable, calls the Go API.
+- Commands (run from app/): `npm run dev`, `npm run build`, `npm test`.
+- Put the API base URL in one config file (`src/config.ts`), read from an env variable. Never hardcode it elsewhere.
+- Keep business logic in the API. The app only displays data and sends requests.
+- Store only the session token. Never store PINs, OTPs or full wallet details in browser storage or logs.
+- QR scanning uses a scanner library with a "paste QR text" fallback. The camera needs HTTPS or localhost.
+- Before PIN entry, always show the merchant or recipient name and the amount.
+- Receipts show "Paid", never "Settled". Settlement is a back-office status.
+- Send an Idempotency-Key with every payment request, and reuse it when retrying.
+- Show clear states: loading, success, failed, pending. Pending means "checking, do not pay again".
+- Keep the bundle small: few images, no heavy libraries, low data use.
+- Amounts come from the API as integer minor units. Format them only for display and never use floats for money.
+- Add tests for the API client, the QR parsing helpers and the confirm screen logic.
+
+## Done when (app changes)
+
+- `npm run build` and `npm test` pass.
+- The screen works on a phone-sized viewport.
+- No secrets or PINs are logged.
+
 ## Git workflow
 - Branches: main (stable), dev (work), feature/<name> per milestone.
 - One milestone per branch; commit before and after each Codex task.
@@ -52,5 +74,5 @@
 6. Simulated wallets, settlement, reconciliation.
 7. Refunds, reversals, merchant debt, disputes.
 8. USSD simulator and admin dashboard.
-9. Flutter app screens.
+9. React + TypeScript PWA app screens.
 Stop after each milestone and report test results before starting the next.
