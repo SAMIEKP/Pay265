@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#17191f">
+  <title>Pay265 · Ledger health</title>
+  <link rel="stylesheet" href="/admin/css/styles.css">
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="/admin/" aria-label="Pay265 admin home"><span class="brand-mark">p</span><span>pay<span class="brand-accent">265</span><small>CONTROL ROOM</small></span></a>
+    <nav aria-label="Dashboard sections">
+      <a class="nav-link" href="/admin/"><span>◫</span> Overview</a>
+      <a class="nav-link" href="/admin/transactions.html"><span>↗</span> Transactions</a>
+      <a class="nav-link" href="/admin/merchants.html"><span>⌂</span> Merchants</a>
+      <a class="nav-link active" href="/admin/ledger.html" aria-current="page"><span>◎</span> Ledger health</a>
+    </nav>
+    <div class="sidebar-foot"><span class="live-dot"></span> DEMO ENVIRONMENT <small>MW · TAMBALA</small></div>
+  </aside>
+  <main class="main-shell">
+    <header class="topbar"><div><p class="eyebrow">PAYMENTS OPERATIONS</p><h1>Ledger health</h1></div><div class="topbar-meta"><span class="today" id="today"></span><span class="avatar">A</span><span class="admin-label">Demo admin</span></div></header>
+    <section class="auth-strip" aria-label="Admin access"><div class="auth-copy"><span class="lock-icon">⌑</span><div><strong>Admin access</strong><small>Token and second factor are sent only with API requests.</small></div></div><form id="auth-form" autocomplete="off"><label class="sr-only" for="admin-token">Admin bearer token</label><input id="admin-token" type="password" placeholder="Admin token" autocomplete="off" required><label class="sr-only" for="admin-otp">One time code</label><input id="admin-otp" type="password" placeholder="Second factor" inputmode="numeric" autocomplete="one-time-code" required><button class="button button-dark" type="submit">Connect</button></form></section>
+    <div id="message" class="message" role="status" aria-live="polite"></div>
+    <section class="panel integrity-panel section-block">
+      <div class="panel-heading"><div><p class="eyebrow">DOUBLE-ENTRY BOOKS</p><h2>Ledger integrity check</h2></div><span class="integrity-symbol">◎</span></div>
+      <p class="integrity-copy">Run a live check that debit and credit totals match across all recorded transfers. The result reports debits, credits, and any unbalanced transfers or API errors.</p>
+      <div id="ledger-result" class="ledger-result"><span class="result-dot"></span><span>Check not run</span></div>
+      <button id="ledger-check" class="button button-primary" type="button">Run ledger check <span>→</span></button>
+    </section>
+    <footer>Pay265 Admin <span>·</span> Fictional demo data only <span class="footer-right">Admin actions are recorded in the audit log.</span></footer>
+  </main>
+  <script type="module" src="/admin/js/ledger.js"></script>
+</body>
+</html>

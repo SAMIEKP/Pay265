@@ -9,15 +9,8 @@ CREATE TABLE admin_audit_log (
 
 CREATE INDEX admin_audit_log_created_idx ON admin_audit_log (created_at DESC, id DESC);
 
-CREATE FUNCTION reject_admin_audit_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-    RAISE EXCEPTION 'admin audit log is append-only';
-END;
-$$;
-
-CREATE TRIGGER admin_audit_append_only
-    BEFORE UPDATE OR DELETE ON admin_audit_log
-    FOR EACH ROW EXECUTE FUNCTION reject_admin_audit_mutation();
+CREATE RULE admin_audit_no_update AS ON UPDATE TO admin_audit_log DO INSTEAD NOTHING;
+CREATE RULE admin_audit_no_delete AS ON DELETE TO admin_audit_log DO INSTEAD NOTHING;
 
 CREATE TABLE disputes (
     id UUID PRIMARY KEY,

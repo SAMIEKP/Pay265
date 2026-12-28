@@ -10,4 +10,5 @@ export function pay(requestBody, idempotencyKey, pin, deviceID) {
 }
 export const getBalance = (accountID) => request(`/api/ussd/accounts/${encodeURIComponent(accountID)}/balance`);
 export const getHistory = (accountID) => request(`/api/ussd/accounts/${encodeURIComponent(accountID)}/transactions`);
+export const getMerchant = (code) => request(`/api/ussd/merchants/${encodeURIComponent(code)}`);
 export const reportProblem = (body) => request("/api/ussd/problems", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });

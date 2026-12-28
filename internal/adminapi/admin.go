@@ -126,20 +126,20 @@ func (h Handler) run(w http.ResponseWriter, r *http.Request, action, target stri
 
 func (h Handler) transactions(w http.ResponseWriter, r *http.Request) {
 	h.run(w, r, "transactions.list", "transfers", func(tx *sql.Tx) (any, int, error) {
-		rows, err := tx.QueryContext(r.Context(), `SELECT id,from_account_id,to_account_id,amount_tambala,created_at FROM transfers ORDER BY created_at DESC LIMIT 200`)
+		rows, err := tx.QueryContext(r.Context(), `SELECT t.id,t.from_account_id,t.to_account_id,t.amount_tambala,t.created_at,COALESCE(NULLIF(u.full_name,''),NULLIF(sender.display_name,''),'Unknown sender') FROM transfers t JOIN accounts sender ON sender.id=t.from_account_id LEFT JOIN users u ON u.account_id=sender.id ORDER BY t.created_at DESC LIMIT 200`)
 		if err != nil {
 			return nil, 500, err
 		}
 		defer rows.Close()
 		out := []map[string]any{}
 		for rows.Next() {
-			var id, from, to string
+			var id, from, to, senderName string
 			var amount int64
 			var created time.Time
-			if err := rows.Scan(&id, &from, &to, &amount, &created); err != nil {
+			if err := rows.Scan(&id, &from, &to, &amount, &created, &senderName); err != nil {
 				return nil, 500, err
 			}
-			out = append(out, map[string]any{"id": id, "from_account_id": from, "to_account_id": to, "amount_tambala": amount, "created_at": created})
+			out = append(out, map[string]any{"id": id, "sender_name": senderName, "from_account_id": from, "to_account_id": to, "amount_tambala": amount, "created_at": created})
 		}
 		return out, 200, rows.Err()
 	})
