@@ -2,6 +2,14 @@
 
 Pay265 is a Malawi-focused payments project. This repository currently contains the Step 1 project skeleton: a Go HTTP service, a Postgres development database, and a health endpoint. The ledger and payment features are not implemented yet.
 
+## Project guides
+
+- See [app/README.md](app/README.md) for the customer app.
+- See [admin/README.md](admin/README.md) for the admin dashboard.
+- The Go backend entry point is [cmd/api/](cmd/api/), with implementation
+  packages in [internal/](internal/). This repository has no top-level `api/`
+  directory.
+
 ## Run locally with Docker Compose
 
 Requirements: Docker with the Compose plugin.

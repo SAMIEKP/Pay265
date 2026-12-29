@@ -16,7 +16,7 @@ func TestPreflightAllowsConfiguredOriginAndHeaders(t *testing.T) {
 	req := httptest.NewRequest(http.MethodOptions, "/payments", nil)
 	req.Header.Set("Origin", "http://localhost:5173")
 	req.Header.Set("Access-Control-Request-Method", http.MethodPost)
-	req.Header.Set("Access-Control-Request-Headers", "authorization,content-type,idempotency-key")
+	req.Header.Set("Access-Control-Request-Headers", "authorization,content-type,idempotency-key,x-ussd-pin,x-ussd-device")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, req)
 
@@ -29,7 +29,7 @@ func TestPreflightAllowsConfiguredOriginAndHeaders(t *testing.T) {
 	if got := response.Header().Get("Access-Control-Allow-Methods"); got != "GET, POST, PATCH, OPTIONS" {
 		t.Errorf("Access-Control-Allow-Methods = %q", got)
 	}
-	if got := response.Header().Get("Access-Control-Allow-Headers"); got != "Authorization, Content-Type, Idempotency-Key" {
+	if got := response.Header().Get("Access-Control-Allow-Headers"); got != "Authorization, Content-Type, Idempotency-Key, X-USSD-PIN, X-USSD-Device" {
 		t.Errorf("Access-Control-Allow-Headers = %q", got)
 	}
 	if got := response.Header().Get("Vary"); got != "Origin" {
