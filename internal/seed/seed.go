@@ -38,8 +38,8 @@ var accounts = []account{
 }
 
 var users = []user{
-	{"11000000-0000-4000-8000-000000000001", accounts[0].id, "Fictional User A", "+265000000001"},
-	{"11000000-0000-4000-8000-000000000002", accounts[1].id, "Fictional User B", "+265000000002"},
+	{"11000000-0000-4000-8000-000000000001", accounts[0].id, "Fictional User A", "+265990000001"},
+	{"11000000-0000-4000-8000-000000000002", accounts[1].id, "Fictional User B", "+265880000002"},
 }
 
 var merchants = []merchant{

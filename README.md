@@ -163,6 +163,11 @@ for that merchant. Pending and suspended merchants cannot receive payments;
 only active merchants can. Registry statuses are `pending`, `active`, and
 `suspended`.
 
+`POST /qr/parse` accepts `{ "qr_text": "..." }` with a valid customer session.
+The API checks the QR format and CRC, resolves the recipient against the active
+merchant or verified user registry, and returns canonical recipient details for
+the confirmation screen.
+
 ## User registration and verification
 
 `POST /users` accepts `phone` and `full_name`, creates an inactive account in
@@ -172,11 +177,20 @@ verification also compares the registered name with the fake provider lookup.
 Successful verification activates the account. Three OTP or provider-name
 failures set the status to `needs_review`.
 
+`POST /auth/otp/request` accepts `{ "phone": "+265991234567" }` for an existing
+verified user and returns `{ "otp_sent": true }`. `POST /auth/otp/verify`
+accepts `phone` and `otp`, then returns a 24-hour `session_token`. The server
+stores only a hash of the token. Code requests are limited per phone, IP and
+user-agent; verification is also limited to three code attempts per challenge.
+The fictional seeded users use `+265990000001` and `+265880000002`.
+`GET /me/home` requires `Authorization: Bearer <session_token>` and returns the
+signed-in user’s available balance and five most recent transfers.
+
 For local Compose use, copy `.env.example` to `.env`, set a private
 `OTP_HMAC_KEY` of at least 32 bytes and a six-digit `SIMULATED_OTP_CODE`, then
 start the services. The simulated delivery provider keeps the code in memory;
 it does not log or return it. Fictional provider lookup records include
-`+265000000003` / `Fictional Test User` and `+265000000004` /
+`+265990000003` / `Fictional Test User` and `+265880000004` /
 `Fictional Review User`.
 
 ## USSD simulator

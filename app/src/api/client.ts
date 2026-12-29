@@ -1,4 +1,5 @@
 import { API_BASE_URL } from '../config'
+import { clearSessionToken, getSessionToken } from '../auth/session'
 
 export class ApiError extends Error {
   constructor(
@@ -14,14 +15,17 @@ export async function apiRequest<T>(
   path: string,
   options: RequestInit = {},
 ): Promise<T> {
+  const token = getSessionToken()
+  const headers = new Headers(options.headers)
+  headers.set('Accept', 'application/json')
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...options,
-    headers: {
-      Accept: 'application/json',
-      ...options.headers,
-    },
+    headers,
   })
 
+  if (response.status === 401) clearSessionToken()
   if (!response.ok) {
     throw new ApiError(`Request failed with status ${response.status}`, response.status)
   }
