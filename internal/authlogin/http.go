@@ -728,11 +728,19 @@ func (h *Handler) profile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "session expired")
 		return
 	}
+	profile.Phone = maskPhone(profile.Phone)
 	profile.VerificationAttemptsRemaining = 3 - profile.VerificationAttempts
 	profile.DailyLimitTambala = 5000000
 	profile.TransactionLimitTambala = 1000000
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(profile)
+}
+
+func maskPhone(phone string) string {
+	if len(phone) <= 7 {
+		return "***"
+	}
+	return phone[:4] + strings.Repeat("*", len(phone)-7) + phone[len(phone)-3:]
 }
 
 func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
