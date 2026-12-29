@@ -3,8 +3,9 @@
 ## Purpose
 
 The admin dashboard for the Pay265 prototype. It is plain HTML, CSS, and
-JavaScript with no frontend framework. It displays API data and sends admin
-requests; business rules and checks stay in the Go API.
+JavaScript with no frontend framework. The prototype uses fake data only and
+simulated wallets; no real funds move. The dashboard displays API data and
+sends admin requests; business rules and checks stay in the Go API.
 
 ## How it is served
 
