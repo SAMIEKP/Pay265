@@ -1,31 +1,51 @@
 package authlogin
 
 import (
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"pay265/internal/ledger"
+	"pay265/internal/merchants"
+	"pay265/internal/payments"
+	"pay265/internal/pins"
+	"pay265/internal/providers"
 	"pay265/internal/qr"
 )
 
 type Handler struct {
-	Service Service
-	limits  *rateLimiter
+	Service   Service
+	limits    *rateLimiter
+	Providers map[string]providers.Provider
+	PINs      *pins.Service
 }
 
-func NewHandler(service Service) http.Handler {
-	h := &Handler{Service: service, limits: newRateLimiter()}
+func NewHandler(service Service, providerSet map[string]providers.Provider, pinService *pins.Service) http.Handler {
+	h := &Handler{Service: service, limits: newRateLimiter(), Providers: providerSet, PINs: pinService}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /auth/otp/request", h.requestOTP)
 	mux.HandleFunc("POST /auth/otp/verify", h.verifyOTP)
 	mux.HandleFunc("GET /me/home", h.home)
 	mux.HandleFunc("POST /qr/parse", h.parseQR)
+	mux.HandleFunc("POST /payments", h.payment)
+	mux.HandleFunc("GET /payments/{id}/status", h.paymentStatus)
+	mux.HandleFunc("GET /me/transactions", h.transactions)
+	mux.HandleFunc("GET /me/transactions/{id}", h.transactionDetail)
+	mux.HandleFunc("POST /me/transactions/{id}/problems", h.reportTransactionProblem)
+	mux.HandleFunc("GET /recipients/lookup", h.recipientLookup)
+	mux.HandleFunc("GET /me/merchant", h.merchantDashboard)
+	mux.HandleFunc("POST /me/merchant/qr", h.createFixedQR)
+	mux.HandleFunc("GET /me/profile", h.profile)
+	mux.HandleFunc("POST /auth/logout", h.logout)
 	return mux
 }
 
@@ -282,6 +302,445 @@ func (h *Handler) verifyOTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(session)
+}
+
+func (h *Handler) payment(w http.ResponseWriter, r *http.Request) {
+	if h.Service.DB == nil || h.PINs == nil {
+		writeError(w, http.StatusServiceUnavailable, "payment service is unavailable")
+		return
+	}
+	var request struct {
+		Type               string `json:"type"`
+		MerchantCode       string `json:"merchant_code,omitempty"`
+		RecipientAccountID string `json:"recipient_account_id,omitempty"`
+		AmountTambala      int64  `json:"amount_tambala"`
+		Provider           string `json:"provider"`
+	}
+	if !decodeJSON(w, r, &request) {
+		writeError(w, http.StatusBadRequest, "invalid payment request")
+		return
+	}
+	token := bearerToken(r.Header.Get("Authorization"))
+	if token == "" {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	var accountID string
+	if err := h.Service.DB.QueryRowContext(r.Context(), `
+		SELECT u.account_id FROM auth_sessions s
+		JOIN users u ON u.id = s.user_id JOIN accounts a ON a.id = u.account_id
+		WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()
+		AND u.verification_status = 'verified' AND a.status = 'active'`, hashToken(token)).Scan(&accountID); err != nil {
+		writeError(w, http.StatusUnauthorized, "session expired")
+		return
+	}
+	pin := r.Header.Get("X-USSD-PIN")
+	if err := h.PINs.Verify(r.Context(), accountID, "pay265-app-device", pin); err != nil {
+		status := http.StatusUnauthorized
+		message := "PIN is invalid"
+		if errors.Is(err, pins.ErrRateLimited) {
+			status, message = http.StatusTooManyRequests, err.Error()
+		} else if errors.Is(err, pins.ErrInvalidRequest) {
+			status, message = http.StatusBadRequest, err.Error()
+		} else if !errors.Is(err, pins.ErrInvalidPIN) {
+			status, message = http.StatusServiceUnavailable, "PIN verification is unavailable"
+		}
+		writeError(w, status, message)
+		return
+	}
+	key := r.Header.Get("Idempotency-Key")
+	response, replay, err := (payments.Service{DB: h.Service.DB, Providers: h.Providers}).Create(r.Context(), key, payments.Request{
+		Type: request.Type, FromAccountID: accountID, MerchantCode: request.MerchantCode,
+		RecipientAccountID: request.RecipientAccountID, AmountTambala: request.AmountTambala, Provider: request.Provider,
+	})
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, payments.ErrInvalidPayment) {
+			status = http.StatusBadRequest
+		}
+		if errors.Is(err, payments.ErrIdempotencyConflict) {
+			status = http.StatusConflict
+		}
+		if errors.Is(err, payments.ErrProviderUnavailable) {
+			status = http.StatusServiceUnavailable
+		}
+		if errors.Is(err, ledger.ErrInsufficientBalance) || errors.Is(err, ledger.ErrAccountInactive) {
+			status = http.StatusUnprocessableEntity
+		}
+		writeError(w, status, "payment could not be processed")
+		return
+	}
+	if response.PaymentID != "" {
+		_ = h.Service.DB.QueryRowContext(r.Context(), `
+			SELECT COALESCE(m.display_name, a.display_name, 'Pay265 recipient'), p.created_at
+			FROM provider_payments p LEFT JOIN merchants m ON m.account_id = p.to_account_id
+			LEFT JOIN accounts a ON a.id = p.to_account_id WHERE p.id = $1`, response.PaymentID).
+			Scan(&response.MerchantName, &response.CreatedAt)
+	}
+	status := http.StatusCreated
+	if response.Status == "pending" || response.Status == "paid" {
+		status = http.StatusAccepted
+	} else if replay {
+		status = http.StatusOK
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(response)
+}
+
+func (h *Handler) paymentStatus(w http.ResponseWriter, r *http.Request) {
+	token := bearerToken(r.Header.Get("Authorization"))
+	if token == "" || h.Service.DB == nil {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	var result payments.Response
+	var created time.Time
+	err := h.Service.DB.QueryRowContext(r.Context(), `
+		SELECT p.id, p.status, p.amount_tambala, p.transfer_id, p.created_at,
+		       COALESCE(m.display_name, recipient.display_name, 'Pay265 recipient')
+		FROM auth_sessions s
+		JOIN users u ON u.id = s.user_id
+		JOIN provider_payments p ON p.from_account_id = u.account_id
+		LEFT JOIN merchants m ON m.account_id = p.to_account_id
+		LEFT JOIN accounts recipient ON recipient.id = p.to_account_id AND m.id IS NULL
+		WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()
+		  AND p.id = $2`, hashToken(token), r.PathValue("id")).
+		Scan(&result.PaymentID, &result.Status, &result.AmountTambala, &result.TransferID, &created, &result.MerchantName)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "payment not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "payment status unavailable")
+		return
+	}
+	result.CreatedAt = created.UTC().Format(time.RFC3339)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(result)
+}
+
+type TransactionItem struct {
+	ID            string    `json:"id"`
+	Kind          string    `json:"kind"`
+	Status        string    `json:"status"`
+	Direction     string    `json:"direction"`
+	AmountTambala int64     `json:"amount_tambala"`
+	Counterparty  string    `json:"counterparty"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+type TransactionPage struct {
+	Items      []TransactionItem `json:"items"`
+	NextCursor string            `json:"next_cursor,omitempty"`
+}
+
+func (h *Handler) transactions(w http.ResponseWriter, r *http.Request) {
+	accountID, ok := h.accountForRequest(w, r)
+	if !ok {
+		return
+	}
+	limit := 20
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > 50 {
+			writeError(w, http.StatusBadRequest, "invalid page size")
+			return
+		}
+		limit = parsed
+	}
+	kind := r.URL.Query().Get("type")
+	if kind != "" && kind != "payment" && kind != "refund" && kind != "transfer" {
+		writeError(w, http.StatusBadRequest, "invalid transaction filter")
+		return
+	}
+	var cursorTime time.Time
+	var cursorID string
+	if cursor := r.URL.Query().Get("cursor"); cursor != "" {
+		parts := strings.SplitN(cursor, "|", 2)
+		if len(parts) != 2 {
+			writeError(w, http.StatusBadRequest, "invalid page cursor")
+			return
+		}
+		parsed, err := time.Parse(time.RFC3339Nano, parts[0])
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid page cursor")
+			return
+		}
+		cursorTime, cursorID = parsed, parts[1]
+	}
+	rows, err := h.Service.DB.QueryContext(r.Context(), `
+		SELECT id, kind, status, direction, amount_tambala, counterparty, created_at FROM (
+		 SELECT t.id::text id, CASE WHEN EXISTS(SELECT 1 FROM provider_payments p WHERE p.transfer_id=t.id) THEN 'payment' ELSE 'transfer' END kind,
+		 CASE WHEN EXISTS(SELECT 1 FROM provider_payments p WHERE p.transfer_id=t.id) THEN 'paid' ELSE 'completed' END status,
+		 CASE WHEN t.from_account_id=$1 THEN 'sent' ELSE 'received' END direction, t.amount_tambala,
+		 CASE WHEN t.from_account_id=$1 THEN COALESCE(m.display_name, recipient.display_name, 'Recipient') ELSE COALESCE(sender.display_name, 'Sender') END counterparty, t.created_at
+		 FROM transfers t JOIN accounts sender ON sender.id=t.from_account_id JOIN accounts recipient ON recipient.id=t.to_account_id
+		 LEFT JOIN merchants m ON m.account_id=CASE WHEN t.from_account_id=$1 THEN t.to_account_id ELSE t.from_account_id END
+		 WHERE (t.from_account_id=$1 OR t.to_account_id=$1) AND NOT EXISTS(SELECT 1 FROM refund_transfers rt WHERE rt.transfer_id=t.id)
+		 UNION ALL
+		 SELECT r.id::text, 'refund', 'paid', 'received', r.amount_tambala, COALESCE(m.display_name,'Merchant refund'), r.created_at
+		 FROM refunds r LEFT JOIN merchants m ON m.account_id=r.merchant_account_id WHERE r.payer_account_id=$1
+		) history
+		WHERE ($2='' OR kind=$2) AND ($3::timestamptz IS NULL OR (created_at,id)<($3,$4))
+		ORDER BY created_at DESC,id DESC LIMIT $5`, accountID, kind, nullableTime(cursorTime), cursorID, limit+1)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "transaction history unavailable")
+		return
+	}
+	defer rows.Close()
+	page := TransactionPage{Items: make([]TransactionItem, 0, limit)}
+	for rows.Next() {
+		var item TransactionItem
+		if err := rows.Scan(&item.ID, &item.Kind, &item.Status, &item.Direction, &item.AmountTambala, &item.Counterparty, &item.CreatedAt); err != nil {
+			writeError(w, http.StatusInternalServerError, "transaction history unavailable")
+			return
+		}
+		page.Items = append(page.Items, item)
+	}
+	if err := rows.Err(); err != nil {
+		writeError(w, http.StatusInternalServerError, "transaction history unavailable")
+		return
+	}
+	if len(page.Items) > limit {
+		page.Items = page.Items[:limit]
+		last := page.Items[len(page.Items)-1]
+		page.NextCursor = last.CreatedAt.UTC().Format(time.RFC3339Nano) + "|" + last.ID
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(page)
+}
+
+func (h *Handler) transactionDetail(w http.ResponseWriter, r *http.Request) {
+	accountID, ok := h.accountForRequest(w, r)
+	if !ok {
+		return
+	}
+	var item TransactionItem
+	err := h.Service.DB.QueryRowContext(r.Context(), `SELECT t.id::text, CASE WHEN p.id IS NULL THEN 'transfer' ELSE 'payment' END, CASE WHEN p.status='pending' THEN 'pending' ELSE 'paid' END, CASE WHEN t.from_account_id=$1 THEN 'sent' ELSE 'received' END, t.amount_tambala, CASE WHEN t.from_account_id=$1 THEN COALESCE(m.display_name,a2.display_name,'Recipient') ELSE a1.display_name END,t.created_at FROM transfers t LEFT JOIN provider_payments p ON p.transfer_id=t.id JOIN accounts a1 ON a1.id=t.from_account_id JOIN accounts a2 ON a2.id=t.to_account_id LEFT JOIN merchants m ON m.account_id=t.to_account_id WHERE t.id::text=$2 AND (t.from_account_id=$1 OR t.to_account_id=$1)`, accountID, r.PathValue("id")).Scan(&item.ID, &item.Kind, &item.Status, &item.Direction, &item.AmountTambala, &item.Counterparty, &item.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "transaction not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "transaction unavailable")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(item)
+}
+
+func (h *Handler) accountForRequest(w http.ResponseWriter, r *http.Request) (string, bool) {
+	token := bearerToken(r.Header.Get("Authorization"))
+	if token == "" || h.Service.DB == nil {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return "", false
+	}
+	var accountID string
+	err := h.Service.DB.QueryRowContext(r.Context(), `SELECT u.account_id FROM auth_sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.revoked_at IS NULL AND s.expires_at>now()`, hashToken(token)).Scan(&accountID)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "session expired")
+		return "", false
+	}
+	return accountID, true
+}
+
+func nullableTime(value time.Time) any {
+	if value.IsZero() {
+		return nil
+	}
+	return value
+}
+
+func newUUID() string {
+	var value [16]byte
+	if _, err := rand.Read(value[:]); err != nil {
+		return ""
+	}
+	value[6] = value[6]&0x0f | 0x40
+	value[8] = value[8]&0x3f | 0x80
+	encoded := make([]byte, 32)
+	hex.Encode(encoded, value[:])
+	return string(encoded[:8]) + "-" + string(encoded[8:12]) + "-" + string(encoded[12:16]) + "-" + string(encoded[16:20]) + "-" + string(encoded[20:])
+}
+
+func (h *Handler) reportTransactionProblem(w http.ResponseWriter, r *http.Request) {
+	accountID, ok := h.accountForRequest(w, r)
+	if !ok {
+		return
+	}
+	var input struct {
+		Reason string `json:"reason"`
+		Note   string `json:"note"`
+	}
+	if !decodeJSON(w, r, &input) || (input.Reason != "wrong_merchant" && input.Reason != "wrong_amount" && input.Reason != "duplicate" && input.Reason != "other") || len(strings.TrimSpace(input.Note)) > 500 {
+		writeError(w, http.StatusBadRequest, "invalid problem report")
+		return
+	}
+	var transferID string
+	if err := h.Service.DB.QueryRowContext(r.Context(), `SELECT id::text FROM transfers WHERE id::text=$1 AND (from_account_id=$2 OR to_account_id=$2)`, r.PathValue("id"), accountID).Scan(&transferID); err != nil {
+		writeError(w, http.StatusNotFound, "transaction not found")
+		return
+	}
+	var id string
+	err := h.Service.DB.QueryRowContext(r.Context(), `INSERT INTO disputes(id,transfer_id,opened_by_account_id,reason,status) VALUES($1,$2,$3,$4,'open') RETURNING id::text`, newUUID(), transferID, accountID, input.Reason+": "+strings.TrimSpace(input.Note)).Scan(&id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "problem report could not be submitted")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(map[string]string{"case_reference": id, "status": "open"})
+}
+
+func (h *Handler) recipientLookup(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.accountForRequest(w, r); !ok {
+		return
+	}
+	phone := strings.TrimSpace(r.URL.Query().Get("phone"))
+	if !malawiPhone.MatchString(phone) {
+		writeError(w, http.StatusBadRequest, "invalid Malawi phone number")
+		return
+	}
+	var result struct {
+		AccountID string `json:"account_id"`
+		Name      string `json:"name"`
+	}
+	err := h.Service.DB.QueryRowContext(r.Context(), `SELECT a.id::text,u.full_name FROM users u JOIN accounts a ON a.id=u.account_id WHERE u.phone_e164=$1 AND u.verification_status='verified' AND a.status='active'`, phone).Scan(&result.AccountID, &result.Name)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "verified recipient not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "recipient lookup unavailable")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(result)
+}
+
+type MerchantDashboard struct {
+	Code       string            `json:"merchant_code"`
+	Name       string            `json:"name"`
+	City       string            `json:"city"`
+	Payload    string            `json:"payload"`
+	TodaySales int64             `json:"today_sales_tambala"`
+	Payments   []MerchantPayment `json:"payments"`
+}
+type MerchantPayment struct {
+	ID            string    `json:"id"`
+	AmountTambala int64     `json:"amount_tambala"`
+	CreatedAt     time.Time `json:"created_at"`
+	Status        string    `json:"status"`
+}
+
+func (h *Handler) merchantDashboard(w http.ResponseWriter, r *http.Request) {
+	accountID, ok := h.accountForRequest(w, r)
+	if !ok {
+		return
+	}
+	var data MerchantDashboard
+	err := h.Service.DB.QueryRowContext(r.Context(), `SELECT merchant_code,display_name,city FROM merchants WHERE account_id=$1 AND status='active'`, accountID).Scan(&data.Code, &data.Name, &data.City)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusForbidden, "merchant access required")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "merchant data unavailable")
+		return
+	}
+	qrResponse, err := (merchants.Service{DB: h.Service.DB}).QR(r.Context(), data.Code)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "merchant QR unavailable")
+		return
+	}
+	data.Payload = qrResponse.Payload
+	if err := h.Service.DB.QueryRowContext(r.Context(), `SELECT COALESCE(SUM(t.amount_tambala),0) FROM provider_payments p JOIN transfers t ON t.id=p.transfer_id WHERE p.to_account_id=$1 AND t.created_at >= CURRENT_DATE`, accountID).Scan(&data.TodaySales); err != nil {
+		writeError(w, http.StatusServiceUnavailable, "sales unavailable")
+		return
+	}
+	rows, err := h.Service.DB.QueryContext(r.Context(), `SELECT p.id,p.amount_tambala,p.updated_at,p.status FROM provider_payments p WHERE p.to_account_id=$1 ORDER BY p.created_at DESC LIMIT 10`, accountID)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "payments unavailable")
+		return
+	}
+	defer rows.Close()
+	data.Payments = make([]MerchantPayment, 0)
+	for rows.Next() {
+		var item MerchantPayment
+		if err := rows.Scan(&item.ID, &item.AmountTambala, &item.CreatedAt, &item.Status); err != nil {
+			writeError(w, http.StatusInternalServerError, "payments unavailable")
+			return
+		}
+		data.Payments = append(data.Payments, item)
+	}
+	if rows.Err() != nil {
+		writeError(w, http.StatusInternalServerError, "payments unavailable")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(data)
+}
+
+func (h *Handler) createFixedQR(w http.ResponseWriter, r *http.Request) {
+	accountID, ok := h.accountForRequest(w, r)
+	if !ok {
+		return
+	}
+	var input struct {
+		AmountTambala int64 `json:"amount_tambala"`
+	}
+	if !decodeJSON(w, r, &input) || input.AmountTambala <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid fixed amount")
+		return
+	}
+	var code string
+	if err := h.Service.DB.QueryRowContext(r.Context(), `SELECT merchant_code FROM merchants WHERE account_id=$1 AND status='active'`, accountID).Scan(&code); err != nil {
+		writeError(w, http.StatusForbidden, "merchant access required")
+		return
+	}
+	result, err := (merchants.Service{DB: h.Service.DB}).FixedQR(r.Context(), code, input.AmountTambala)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "could not create fixed amount QR")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(result)
+}
+
+func (h *Handler) profile(w http.ResponseWriter, r *http.Request) {
+	token := bearerToken(r.Header.Get("Authorization"))
+	if token == "" || h.Service.DB == nil {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	var profile struct {
+		Name                          string `json:"name"`
+		Phone                         string `json:"phone"`
+		VerificationStatus            string `json:"verification_status"`
+		VerificationAttempts          int    `json:"verification_attempts"`
+		VerificationAttemptsRemaining int    `json:"verification_attempts_remaining"`
+		DailyLimitTambala             int64  `json:"daily_limit_tambala"`
+		TransactionLimitTambala       int64  `json:"transaction_limit_tambala"`
+	}
+	err := h.Service.DB.QueryRowContext(r.Context(), `SELECT u.full_name,u.phone_e164,u.verification_status,u.verification_attempts FROM auth_sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.revoked_at IS NULL AND s.expires_at>now()`, hashToken(token)).Scan(&profile.Name, &profile.Phone, &profile.VerificationStatus, &profile.VerificationAttempts)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "session expired")
+		return
+	}
+	profile.VerificationAttemptsRemaining = 3 - profile.VerificationAttempts
+	profile.DailyLimitTambala = 5000000
+	profile.TransactionLimitTambala = 1000000
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(profile)
+}
+
+func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
+	token := bearerToken(r.Header.Get("Authorization"))
+	if token != "" && h.Service.DB != nil {
+		_, _ = h.Service.DB.ExecContext(r.Context(), `UPDATE auth_sessions SET revoked_at=now() WHERE token_hash=$1 AND revoked_at IS NULL`, hashToken(token))
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *Handler) withinLimits(r *http.Request, phone string, phoneLimit int) bool {

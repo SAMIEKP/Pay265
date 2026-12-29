@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { apiRequest } from '../api/client'
+import { ApiError, apiRequest } from '../api/client'
 import { normalizeMalawiPhone } from '../auth/phone'
 import { setSessionToken } from '../auth/session'
 
@@ -46,8 +46,10 @@ export function LoginPage() {
       setStep('otp')
       setOtp('')
       setCountdown(RESEND_SECONDS)
-    } catch {
-      setError('We could not send a code. Check your connection and try again.')
+    } catch (requestError) {
+      setError(requestError instanceof ApiError && requestError.status === 429
+        ? 'Too many code requests. Please wait before trying again.'
+        : 'We could not send a code. Check your connection and try again.')
     } finally {
       setLoading(false)
     }
@@ -72,8 +74,10 @@ export function LoginPage() {
       setSessionToken(result.session_token)
       const from = (location.state as { from?: { pathname?: string } } | null)?.from?.pathname
       navigate(from || '/home', { replace: true })
-    } catch {
-      setError('That code could not be verified. Check it and try again.')
+    } catch (requestError) {
+      setError(requestError instanceof ApiError && requestError.status === 429
+        ? 'Too many verification attempts. Please wait before trying again.'
+        : 'That code could not be verified. Check it and try again.')
     } finally {
       setLoading(false)
     }

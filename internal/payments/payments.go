@@ -42,6 +42,8 @@ type Response struct {
 	PaymentID     string `json:"payment_id,omitempty"`
 	Provider      string `json:"provider,omitempty"`
 	Status        string `json:"status,omitempty"`
+	MerchantName  string `json:"merchant_name,omitempty"`
+	CreatedAt     string `json:"created_at,omitempty"`
 }
 
 type Service struct {
