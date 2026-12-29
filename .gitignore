@@ -11,6 +11,8 @@
 .cache/
 /bin/
 /dist/
+/app/dist/
+node_modules/
 /reports/*
 !/reports/.gitkeep
 *.exe

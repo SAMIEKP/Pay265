@@ -12,6 +12,8 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	adminui "pay265/admin"
 	"pay265/internal/adminapi"
+	"pay265/internal/authlogin"
+	"pay265/internal/cors"
 	"pay265/internal/ledger"
 	"pay265/internal/merchants"
 	"pay265/internal/payments"
@@ -70,10 +72,11 @@ func main() {
 	mux.Handle("POST /payments", payments.NewHandlerWithProvidersAndPIN(db, providerSet, pinService))
 	mux.Handle("POST /merchants", merchants.NewCreateHandler(db))
 	mux.Handle("GET /merchants/{code}/qr", merchants.NewQRHandler(db))
+	otpDelivery := registration.NewFakeOTPDelivery()
 	registrationHandler := registration.NewHandler(registration.Service{
 		DB:      db,
-		OTP:     registration.NewFakeOTPDelivery(),
-		Names:   registration.FakeNameLookup{Records: map[string]string{"+265000000003": "Fictional Test User", "+265000000004": "Fictional Review User"}},
+		OTP:     otpDelivery,
+		Names:   registration.FakeNameLookup{Records: map[string]string{"+265990000003": "Fictional Test User", "+265880000004": "Fictional Review User"}},
 		HMACKey: []byte(os.Getenv("OTP_HMAC_KEY")),
 	})
 	if code := os.Getenv("SIMULATED_OTP_CODE"); code != "" {
@@ -81,6 +84,14 @@ func main() {
 	}
 	mux.HandleFunc("POST /users", registrationHandler.Register)
 	mux.HandleFunc("POST /users/{id}/verify", registrationHandler.Verify)
+	loginService := authlogin.Service{DB: db, OTP: otpDelivery, HMACKey: []byte(os.Getenv("OTP_HMAC_KEY"))}
+	if code := os.Getenv("SIMULATED_OTP_CODE"); code != "" {
+		loginService.Generate = func() (string, error) { return code, nil }
+	}
+	loginHandler := authlogin.NewHandler(loginService)
+	mux.Handle("/auth/", loginHandler)
+	mux.Handle("/me/", loginHandler)
+	mux.Handle("/qr/", loginHandler)
 	mux.Handle("/api/admin/", adminapi.NewHandler(db, os.Getenv("ADMIN_API_TOKEN"), os.Getenv("ADMIN_API_OTP"), os.Getenv("ADMIN_ACTOR_ID")))
 	mux.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/admin/", http.StatusPermanentRedirect)
@@ -94,7 +105,7 @@ func main() {
 
 	server := &http.Server{
 		Addr:              addr,
-		Handler:           mux,
+		Handler:           cors.Middleware(cors.AllowedOrigins(os.Getenv("CORS_ALLOWED_ORIGINS")), mux),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	log.Printf("Pay265 API listening on %s", addr)
