@@ -3,7 +3,8 @@
 ## Purpose
 
 Customer and merchant progressive web app for the Pay265 school prototype.
-All money and wallet activity are simulated; no real funds move.
+It uses fictional demo users and merchants with simulated wallet activity; no
+real funds move.
 
 ## Requirements
 
@@ -27,6 +28,8 @@ For local API use, copy `.env.example` to `.env` and keep the Go API running.
 If unset, the config value is an empty string and requests use the app's
 current origin. `.env.example` sets it to `http://localhost:8080` for local
 development. Vite reads `.env` files when it starts.
+The local API listens on port `8080`; Vite dev uses port `5173` and preview
+uses port `4173` by default. Vite can choose another port if one is occupied.
 
 ## Commands
 
@@ -85,6 +88,8 @@ app shell and does not cache API responses.
 ## Known limits
 
 - OTP delivery and Airtel, Mpamba, and bank wallets are simulated by the Go API.
+- Seeded demo phone numbers are fictional test numbers: `+265990000001` and
+  `+265880000002`.
 - Offline mode shows a banner and blocks payment actions; account data needs
   the API connection.
 - The service worker is not registered by the development server.
