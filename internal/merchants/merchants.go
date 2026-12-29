@@ -46,6 +46,30 @@ type Service struct {
 	DB *sql.DB
 }
 
+func (s Service) FixedQR(ctx context.Context, code string, amount int64) (QRResponse, error) {
+	if s.DB == nil {
+		return QRResponse{}, ErrUnavailable
+	}
+	if amount <= 0 {
+		return QRResponse{}, ErrInvalidMerchant
+	}
+	var merchant Merchant
+	if err := s.DB.QueryRowContext(ctx, `SELECT merchant_code,display_name,city,status FROM merchants WHERE merchant_code=$1`, code).Scan(&merchant.Code, &merchant.Name, &merchant.City, &merchant.Status); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return QRResponse{}, ErrNotFound
+		}
+		return QRResponse{}, err
+	}
+	if merchant.Status != "active" {
+		return QRResponse{}, ErrSuspended
+	}
+	payload, err := qr.Build(qr.Data{Type: qr.Merchant, RecipientID: merchant.Code, AmountTambala: amount, Name: merchant.Name, City: merchant.City})
+	if err != nil {
+		return QRResponse{}, err
+	}
+	return QRResponse{MerchantCode: merchant.Code, Status: merchant.Status, Payload: payload}, nil
+}
+
 func (s Service) Create(ctx context.Context, request CreateRequest) (Merchant, error) {
 	if s.DB == nil {
 		return Merchant{}, ErrUnavailable

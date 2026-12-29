@@ -16,7 +16,6 @@ import (
 	"pay265/internal/cors"
 	"pay265/internal/ledger"
 	"pay265/internal/merchants"
-	"pay265/internal/payments"
 	"pay265/internal/pins"
 	"pay265/internal/providers"
 	"pay265/internal/registration"
@@ -69,7 +68,6 @@ func main() {
 		providers.Bank:   providers.NewBankMock(providerOptions),
 	}
 	pinService := &pins.Service{DB: db}
-	mux.Handle("POST /payments", payments.NewHandlerWithProvidersAndPIN(db, providerSet, pinService))
 	mux.Handle("POST /merchants", merchants.NewCreateHandler(db))
 	mux.Handle("GET /merchants/{code}/qr", merchants.NewQRHandler(db))
 	otpDelivery := registration.NewFakeOTPDelivery()
@@ -88,10 +86,11 @@ func main() {
 	if code := os.Getenv("SIMULATED_OTP_CODE"); code != "" {
 		loginService.Generate = func() (string, error) { return code, nil }
 	}
-	loginHandler := authlogin.NewHandler(loginService)
+	loginHandler := authlogin.NewHandler(loginService, providerSet, pinService)
 	mux.Handle("/auth/", loginHandler)
 	mux.Handle("/me/", loginHandler)
 	mux.Handle("/qr/", loginHandler)
+	mux.Handle("/payments", loginHandler)
 	mux.Handle("/api/admin/", adminapi.NewHandler(db, os.Getenv("ADMIN_API_TOKEN"), os.Getenv("ADMIN_API_OTP"), os.Getenv("ADMIN_ACTOR_ID")))
 	mux.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/admin/", http.StatusPermanentRedirect)
